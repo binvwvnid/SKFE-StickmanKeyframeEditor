@@ -10358,10 +10358,12 @@ function importActionPresets() {
     const icEl = btn.querySelector('i[data-icon]');
     if (icEl) {
       const want = (st === 'all') ? 'diamond-sub' : 'diamond-add';
-      if (icEl.getAttribute('data-icon') !== want) {
-        icEl.setAttribute('data-icon', want);
-        if (window.SKFEApplyIcons) window.SKFEApplyIcons(btn);
-      }
+      if (icEl.getAttribute('data-icon') !== want) icEl.setAttribute('data-icon', want);
+      /* 移动端 WebView 里 data-icon-done 可能比实际 SVG 领先一步：
+         data-icon 已经切到 diamond-sub，但内嵌 SVG 仍是加号，SKFEApplyIcons
+         又因为 done 标记相同直接跳过。每次同步都清掉 done 再重画，保证图标与状态一致。 */
+      icEl.removeAttribute('data-icon-done');
+      if (window.SKFEApplyIcons) window.SKFEApplyIcons(btn);
     }
     /* v7.2.1：i18n 实际挂在 window.t / window.SKFE_I18N 上，SKFE.i18n 一直是 undefined */
     const base = (typeof window.t === 'function' ? window.t('timeline.keyframeTitle') : '') || '把当前帧设为 / 取消关键帧';
@@ -17162,7 +17164,10 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
   function changeGizmoMode(mode) {
     const S3 = window.SKFE && window.SKFE.systems.space3d;
     if (!S3 || !S3.setGizmoMode || !S3.isEnabled || !S3.isEnabled()) return;
-    S3.setGizmoMode(mode === 'rotate' ? 'rotate' : 'translate');
+    const want = (mode === 'rotate' || mode === 'translate') ? mode : 'translate';
+    /* 再点当前模式就关掉手柄；点另一个模式则从关闭状态重新开启。 */
+    const cur = (S3.getGizmoMode && S3.getGizmoMode()) || 'translate';
+    S3.setGizmoMode(cur === want ? 'off' : want);
     syncGizmoModeUI();
   }
 

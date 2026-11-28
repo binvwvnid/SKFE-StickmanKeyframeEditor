@@ -59,6 +59,8 @@
   var gizmoGroup = null;
   var gizmoMode = 'translate';
   var gizmoDrag = null;
+  /* 当前手柄显示尺寸，供触摸屏幕空间命中容差使用。 */
+  var gizmoSize = 120;
   /* 阶段 5：3D 画布点击命中元件。只在“按下到抬起没有位移”的小动作里选中，避免旋转视角时误选。 */
   var pendingSelect = null;
   /* 旋转环缩放分母：越大环越小、线越细。用户要求在上一版基础上再缩 1/3。 */
@@ -1541,14 +1543,19 @@
     updateCameraMask();
 
     var useCamViewport = !!(cameraViewActive && !exportViewport);
+    /* Three.js 的 setViewport 收的是 CSS 像素，内部会再乘 pixelRatio。
+       以前传 domElement.width/height（已经是 drawing buffer 尺寸），移动端 pixelRatio=1.5
+       会把视口放大 1.5 倍；退出摄像机视角后又没有复位，WebGL 画面与按正常投影绘制的
+       关节 overlay 就错位了。这里统一用舞台 CSS 尺寸，并且每帧都复位视口。 */
+    var stageRect = getStageRect();
+    var viewW = Math.max(1, Math.round(stageRect.width));
+    var viewH = Math.max(1, Math.round(stageRect.height));
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, viewW, viewH);
     if (useCamViewport) {
       /* 摄像机视角：整块画布只渲染摄像机画面。遮罩只是取景框外同一画面的透明覆盖，
          不再用观察视角画外圈，否则遮罩内外会是两个不同画面。 */
-      renderer.setScissorTest(false);
-      renderer.setViewport(0, 0, renderer.domElement.width, renderer.domElement.height);
       renderer.clear(true, true, true);
-    } else {
-      renderer.setScissorTest(false);
     }
     renderer.render(scene, activeCamera);
     drawJointOverlay();
@@ -1808,7 +1815,7 @@
   function syncGizmo() {
     if (!gizmoGroup) return;
     var sel = (deps && deps.AppState) ? deps.AppState.selected : null;
-    var show = !!(enabled && !exportViewport && sel && !sel.locked &&
+    var show = !!(enabled && gizmoMode !== 'off' && !exportViewport && sel && !sel.locked &&
       !(deps.getIsPlaying && deps.getIsPlaying()) &&
       !['camera', 'audioClip', 'video'].includes(sel.type));
     if (!show) {
@@ -1824,6 +1831,7 @@
     mesh.getWorldPosition(pos);
     var dist = activeCamera.position ? activeCamera.position.distanceTo(pos) : orbit.distance;
     var size = clamp(dist * 0.11, 45, 260);
+    gizmoSize = size;
 
     /* Blender 风格手柄偏在元件右侧，不压住元件自身。
        右方向取当前观察 / 摄像机视角的屏幕右轴，随视角一起转。 */
@@ -1884,8 +1892,99 @@
     return ray;
   }
 
-  function hitGizmo(clientX, clientY) {
-    if (!gizmoGroup || !gizmoGroup.visible) return null;
+  function gizmoInputRect() {
+    if (!canvas) return null;
+    return cameraViewActive ? getStageRect() : canvas.getBoundingClientRect();
+  }
+
+  function insideGizmoInputArea(clientX, clientY) {
+    var r = gizmoInputRect();
+    if (!r || !r.width || !r.height) return false;
+    if (clientX < r.left || clientX > r.left + r.width ||
+        clientY < r.top || clientY > r.top + r.height) return false;
+    if (cameraViewActive) {
+      var crop = getCameraViewportRect();
+      if (clientX < crop.left || clientX > crop.left + crop.width ||
+          clientY < crop.top || clientY > crop.top + crop.height) return false;
+    }
+    return true;
+  }
+
+  function projectGizmoPoint(v) {
+    var r = gizmoInputRect();
+    if (!r) return null;
+    var p = v.clone().project(activeCamera);
+    return {
+      x: r.left + (p.x + 1) * 0.5 * r.width,
+      y: r.top + (1 - p.y) * 0.5 * r.height
+    };
+  }
+
+  function distPointToSegment(px, py, a, b) {
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var l2 = dx * dx + dy * dy;
+    if (l2 < 1e-9) return Math.sqrt((px - a.x) * (px - a.x) + (py - a.y) * (py - a.y));
+    var t = ((px - a.x) * dx + (py - a.y) * dy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    var ex = px - (a.x + t * dx), ey = py - (a.y + t * dy);
+    return Math.sqrt(ex * ex + ey * ey);
+  }
+
+  /* 手指点击不像鼠标那样能精确压在细箭头上。
+     射线没命中时，再用屏幕空间距离兜底：移动模式按轴线、旋转模式按圆环，
+     只给 touch / pen 传容差，PC 鼠标行为完全不变。 */
+  function hitGizmoScreenSpace(clientX, clientY, tolerance) {
+    if (!insideGizmoInputArea(clientX, clientY) || !gizmoGroup) return null;
+    var center = new THREE_LIB.Vector3();
+    gizmoGroup.getWorldPosition(center);
+    var best = null, bestD = tolerance;
+
+    Object.keys(GIZMO_AXES).forEach(function (axis) {
+      var cfg = GIZMO_AXES[axis];
+      if (gizmoMode === 'translate') {
+        var dir = new THREE_LIB.Vector3(cfg.dir[0], cfg.dir[1], cfg.dir[2]).normalize();
+        var a = projectGizmoPoint(center);
+        var b = projectGizmoPoint(center.clone().addScaledVector(dir, gizmoSize));
+        if (!a || !b) return;
+        var d = distPointToSegment(clientX, clientY, a, b);
+        if (d <= bestD) {
+          bestD = d;
+          best = {
+            axis: axis, kind: 'translate',
+            point: center.clone().addScaledVector(dir, gizmoSize * 0.5),
+            clientX: clientX, clientY: clientY
+          };
+        }
+      } else if (gizmoMode === 'rotate') {
+        var n = new THREE_LIB.Vector3(cfg.rotDir[0], cfg.rotDir[1], cfg.rotDir[2]).normalize();
+        var u = Math.abs(n.y) < 0.9 ? new THREE_LIB.Vector3(0, 1, 0) : new THREE_LIB.Vector3(1, 0, 0);
+        u.cross(n).normalize();
+        var v = new THREE_LIB.Vector3().crossVectors(n, u).normalize();
+        var radius = gizmoSize / 3;
+        var prev = null, prevWorld = null;
+        for (var i = 0; i <= 36; i++) {
+          var ang = i / 36 * Math.PI * 2;
+          var wp = center.clone()
+            .addScaledVector(u, Math.cos(ang) * radius)
+            .addScaledVector(v, Math.sin(ang) * radius);
+          var sp = projectGizmoPoint(wp);
+          if (!sp) return;
+          if (prev) {
+            var dd = distPointToSegment(clientX, clientY, prev, sp);
+            if (dd <= bestD) {
+              bestD = dd;
+              best = { axis: axis, kind: 'rotate', point: prevWorld.clone(), clientX: clientX, clientY: clientY };
+            }
+          }
+          prev = sp; prevWorld = wp;
+        }
+      }
+    });
+    return best;
+  }
+
+  function hitGizmo(clientX, clientY, tolerance) {
+    if (!gizmoGroup || !gizmoGroup.visible || gizmoMode === 'off') return null;
     var ray = pointerRay(clientX, clientY);
     if (!ray) return null;
     gizmoGroup.updateMatrixWorld(true);
@@ -1899,6 +1998,7 @@
         node = node.parent;
       }
     }
+    if (tolerance > 0) return hitGizmoScreenSpace(clientX, clientY, tolerance);
     return null;
   }
 
@@ -2088,7 +2188,8 @@
     /* 阶段 5：3D 变换手柄点击优先级最高，其次关节手柄，最后才是视角手势。 */
     if (!gizmoDrag && pointers.size === 1 &&
         (e.button === 0 || e.pointerType === 'touch' || e.pointerType === 'pen')) {
-      var gh = hitGizmo(e.clientX, e.clientY);
+      var hitTol = (e.pointerType === 'touch') ? 20 : (e.pointerType === 'pen' ? 10 : 0);
+      var gh = hitGizmo(e.clientX, e.clientY, hitTol);
       if (gh && beginGizmoDrag(gh, e.pointerId)) {
         gesture = null;
         pinchStart = null;
@@ -2395,7 +2496,8 @@
     resize: resize,
     updateCameraMask: updateCameraMask,
     setGizmoMode: function (mode) {
-      gizmoMode = (mode === 'rotate' || mode === 'translate') ? mode : 'translate';
+      gizmoMode = (mode === 'rotate' || mode === 'translate' || mode === 'off') ? mode : 'translate';
+      if (gizmoMode === 'off' && gizmoDrag) gizmoDrag = null;
       if (enabled) renderFrame();
       return gizmoMode;
     },

@@ -45,7 +45,10 @@ jobs:
   # 以后真要恢复：把下面 runs-on 换成 matrix，并把 mac / linux 两行加回来即可，
   # electron-builder.yml 里的 mac: / linux: 配置一直留着，没删。
   # 不依赖 web：打包脚本自己会跑 sync-www，绑定 web 只会在 tag 构建时被连坐跳过
+  # 普通 main 推送只发布网页；安装包只在打 v* tag、手动运行 workflow，
+  # 或提交信息带 [build-package] 时才构建，方便「先上网页测试，再决定出包」。
   desktop:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-package]')) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +67,7 @@ jobs:
 
   # ---------- 3. 安卓：Capacitor + Gradle 出 APK ----------
   android:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-package]')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
