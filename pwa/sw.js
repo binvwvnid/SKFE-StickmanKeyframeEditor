@@ -23,8 +23,9 @@
    v7.8.4b：新增 js/plugins/api.js 全开放插件/MCP API；代码型插件注入 api 第三参数；EventBus 补 off/once/clear。
    v7.8.4c：修复安卓客户端插件作者工具包 ZIP 下载——原生壳改用 platform.saveURL 写文件并系统分享。
    v8.0.0：移动端播放头固定与横滑、油漆桶、画笔类型、扭曲操作优化；缓存标签随之刷新。
-   v8.0.1：修复移动端关键帧图标与 3D 变换手柄触摸问题；缓存标签随之刷新。 */
-const VERSION = 'skfe-local-v8.0.1';
+   v8.0.1：修复移动端关键帧图标与 3D 变换手柄触摸问题；缓存标签随之刷新。
+   v8.0.2：修复移动端 3D 摄像机图片导出尺寸不符合相机比例的问题；缓存标签随之刷新。 */
+const VERSION = 'skfe-local-v8.0.2';
 const SHELL = ['./', './index.html', './style.css', './manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

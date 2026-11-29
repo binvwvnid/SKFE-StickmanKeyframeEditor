@@ -19629,10 +19629,23 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
       const S3X = window.SKFE && window.SKFE.systems && SKFE.systems.space3dExport;
       if (S3X && typeof S3X.isActive === 'function' && S3X.isActive()) {
         const rect = canvas.getBoundingClientRect();
-        const baseW = Math.max(1, Math.round(rect.width || canvas.clientWidth || window.innerWidth));
-        const baseH = Math.max(1, Math.round(rect.height || canvas.clientHeight || window.innerHeight));
-        const outW = Math.max(1, Math.round(baseW * exportScale));
-        const outH = Math.max(1, Math.round(baseH * exportScale));
+        const screenW = Math.max(1, Math.round(rect.width || canvas.clientWidth || window.innerWidth));
+        const screenH = Math.max(1, Math.round(rect.height || canvas.clientHeight || window.innerHeight));
+        /* 单帧 PNG / JPG 过去直接拿屏幕画布宽高，PC 横屏正好接近相机比例，
+           手机竖屏就会把 16:9 相机导成 9:16。这里与 MP4 / GIF 统一：
+           尺寸基准取相机 width / height，横相机用屏幕宽作长边，竖相机用屏幕高作长边。 */
+        const cam3 = getCamera3DFrameAt(0) || getCamera3DObject();
+        const cw = Math.max(1, Number(cam3 && cam3.width) || 1920);
+        const ch = Math.max(1, Number(cam3 && cam3.height) || 1080);
+        const ar = cw / ch;
+        let outW, outH;
+        if (ar >= 1) {
+          outW = Math.max(1, Math.round(screenW * exportScale));
+          outH = Math.max(1, Math.round(outW / ar));
+        } else {
+          outH = Math.max(1, Math.round(screenH * exportScale));
+          outW = Math.max(1, Math.round(outH * ar));
+        }
         const transparentPng = format === 'png' && !!document.getElementById('gifTransparent')?.checked;
         const off = S3X.renderFrameToDataURL(AppState.currentFrameIndex, outW, outH, {
           transparent: transparentPng,
