@@ -508,20 +508,20 @@ function syncDistortToAllFrames(obj) {
     const arr = new Array(total).fill(null);
     arr[AppState.currentFrameIndex] = obj;
     AppState.tracks[id] = { name: obj.name || (obj.type + id), frames: arr };
-    if (isSubTrackMode()) {
-      /* 新建元件后自动切到它自己的子轨道，避免对象落在别人的轨道之外 */
-      AppState.activeTrackId = id;
-      refreshSubTrackOptions();
-    } else if (globalEditEnabled && total > 1) {
+    /* 新添元件无条件铺满全轨：不再受「全局属性修改」开关、段内主轨关键帧继承影响。
+       全局属性功能保留，仍控制属性改动的跨帧同步；这里只管新元件的初始落位。 */
+    if (total > 1) {
       for (let i = 0; i < total; i++) {
         if (i === AppState.currentFrameIndex) continue;
         const clone = cloneObjectKeepImg(obj);
         clone.id = obj.id;
         AppState.tracks[id].frames[i] = clone;
       }
-    } else if (inheritMainKeyframesForNewTrack(id, obj) > 0) {
-      /* D12：段内新增元件 → 继承主轨关键帧，段两端补锚点（当前帧姿势），整段静止 */
-      reconcileAllTracks();
+    }
+    if (isSubTrackMode()) {
+      /* 子轨道模式下自动切到新元件自己的子轨道（独立于铺满的 UI 行为） */
+      AppState.activeTrackId = id;
+      refreshSubTrackOptions();
     }
     syncMainLengthFromTracks();
     AppState.objects.length = 0;
@@ -1033,6 +1033,17 @@ function syncDistortToAllFrames(obj) {
     markCurrentFrameModifiedNow();
   }
 
+  /* 颜色等表单输入在 input 期间只重绘画面，历史快照在 change 时才提升 thumbVersion。
+     若不同步失效当前帧缩略图，img 会一直命中旧颜色缓存。只刷新当前帧，
+     避免为一次改色重建整条 900 帧帧栏。 */
+  function refreshCurrentFrameThumb() {
+    /* 颜色写入只 bump 帧数据，不一定提升 thumbVersion；只做单帧 token 失效时
+       旧 blob 仍可能被判为有效缓存。这里统一提升版本并重建帧条，保证颜色实时可见。
+       调用点在 input burst 结束（160ms 防抖）之后，不在拖动每一帧里执行。 */
+    invalidateAllFrameThumbs();
+    updateFrameBar();
+  }
+
   function flushPendingFrameModified() {
     if (uiInputBurstTimer) { clearTimeout(uiInputBurstTimer); uiInputBurstTimer = 0; }
     uiInputBurstActive = false;
@@ -1042,6 +1053,11 @@ function syncDistortToAllFrames(obj) {
     if (!pendingFrameModified) return;
     pendingFrameModified = false;
     markCurrentFrameModifiedNow();
+    /* 放到下一个宏任务：等本次 input/change 的 need:render 与历史写入全部结束，
+       再做版本失效和帧条重建，避免旧缩略图任务在后面把缓存写回来。 */
+    setTimeout(refreshCurrentFrameThumb, 0);
+    /* 元件浮窗缩略图与轨道缩略图也跟着颜色刷新 */
+    EventBus.emit('need:syncUI');
   }
 
   /* input 用捕获：必须在控件自己的 input 监听之前进入 burst，
@@ -10507,11 +10523,13 @@ function importActionPresets() {
         arr[a] = null;
         arr[b] = mv;
       } else {
-        const mv = arr[a];
-        arr[a] = null;
+        /* 落点非空：真正把源槽位移走，保持与“让开”预览一致；
+           源位不再留空补成重复帧，帧总数也不会多一格。 */
+        const [mv] = arr.splice(a, 1);
         arr.splice(b, 0, mv);
-        AppState.frames.splice(b, 0, newFrameMeta());
-        actionLabel = '插入帧姿态';
+        const [mMeta] = AppState.frames.splice(a, 1);
+        AppState.frames.splice(b, 0, mMeta || newFrameMeta());
+        actionLabel = '调整帧顺序';
       }
       fillLooseFrames(AppState.activeTrackId);
       AppState.currentFrameIndex = b;
@@ -10549,7 +10567,9 @@ function importActionPresets() {
       if (mFrom && mTo) { mTo.isTween = mFrom.isTween; mTo.duration = mFrom.duration; }
       AppState.currentFrameIndex = to;
     } else {
-      /* 落点非空：源帧插到落点前，原落点与后续帧右移，不覆盖任何已有内容。 */
+      /* 落点非空：按“让开”预览做真正的挪位——源槽位移除，中间帧依次移位。
+         旧实现只把源位清空再插入，fillLooseFrames 会在源位补出重复帧，
+         导致末帧被挤出（看似回到倒数第二）且落点与预览错位。 */
       const movedSlots = [];
       for (const id in AppState.tracks) {
         const t = AppState.tracks[id];
@@ -10557,17 +10577,18 @@ function importActionPresets() {
         if (!t.frames) t.frames = [];
         const arr = t.frames;
         while (arr.length < total) arr.push(null);
-        movedSlots.push({ id: id, slot: arr[from] || null });
+        const [mv] = arr.splice(from, 1);
+        movedSlots.push({ id: id, slot: mv });
       }
       for (const item of movedSlots) {
         const arr = AppState.tracks[item.id].frames;
-        arr[from] = null;
         arr.splice(to, 0, item.slot);
         fillLooseFrames(item.id);
       }
-      AppState.frames.splice(to, 0, newFrameMeta());
+      const [movedMeta] = AppState.frames.splice(from, 1);
+      AppState.frames.splice(to, 0, movedMeta || newFrameMeta());
       AppState.currentFrameIndex = to;
-      actionLabel = '插入帧姿态';
+      actionLabel = '调整帧顺序';
     }
 
     /* 重排后重新归一化槽位身份（段内 → 派生，段外悬空派生 → 空白），
@@ -10812,14 +10833,21 @@ function importActionPresets() {
             if (j === allChips.length - 1) insertIndex = allChips.length;
           }
 
+          /* 落点若是空白帧，默认语义是直接覆盖，不存在“让开”，不要做位移预览 */
+          const previewTarget = insertIndex > dragStartIndex ? insertIndex - 1 : insertIndex;
+          const targetIsBlank = previewTarget >= 0 && previewTarget < allChips.length &&
+            kfChipKind(previewTarget) === 'blank';
+
           /* 其余帧块实时让位：整体前移/后移一格，露出落点 */
           for (let j = 0; j < allChips.length; j++) {
             if (j === dragStartIndex) continue;
             let shift = 0;
-            if (insertIndex > dragStartIndex) {
-              if (j > dragStartIndex && j < insertIndex) shift = dragRects[j - 1].left - dragRects[j].left;
-            } else if (insertIndex < dragStartIndex) {
-              if (j >= insertIndex && j < dragStartIndex) shift = dragRects[j + 1].left - dragRects[j].left;
+            if (!targetIsBlank) {
+              if (insertIndex > dragStartIndex) {
+                if (j > dragStartIndex && j < insertIndex) shift = dragRects[j - 1].left - dragRects[j].left;
+              } else if (insertIndex < dragStartIndex) {
+                if (j >= insertIndex && j < dragStartIndex) shift = dragRects[j + 1].left - dragRects[j].left;
+              }
             }
             allChips[j].style.transform = shift ? 'translateX(' + Math.round(shift) + 'px)' : '';
           }
@@ -10859,6 +10887,11 @@ function importActionPresets() {
             goToFrame(dragStartIndex);
             announcePartialKeys(dragStartIndex);
           }
+
+          /* 所有 DOM / transform 复位都已在 transition:none 下完成，
+             这里才恢复过渡，避免松手后出现 transform 回弹。 */
+          void bar.offsetWidth;
+          allChips.forEach((c, i) => { c.style.transition = savedTransitions[i]; });
         };
 
         document.addEventListener('pointermove', onPointerMove);

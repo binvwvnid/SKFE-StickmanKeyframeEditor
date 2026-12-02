@@ -43,6 +43,7 @@ SKFE.features.colorTools = (function () {
 
   let targetInput = null;
   let originalColor = null;
+  let lastCommittedColor = null;
   let draftColor = '#111111';
   let hsv = { h: 0, s: 0, v: 7 };
   let paletteOpen = false;
@@ -132,6 +133,17 @@ SKFE.features.colorTools = (function () {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     if (emitChange) input.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  /* 调色盘不再需要“确定”：拖动期间只派发 input 实时改画面，
+     每次交互结束补一次 change 让宿主记一条可撤销的历史快照。 */
+  function commitColorChange() {
+    if (!paletteOpen || !targetInput) return;
+    const hex = normalizeHex(draftColor);
+    if (!hex || hex === lastCommittedColor) return;
+    const current = normalizeHex(targetInput.value);
+    if (current !== hex) applyColorToInput(targetInput, hex, false);
+    lastCommittedColor = hex;
+    targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   function renderSwatches() { renderPaletteCells(); }
 
   function makeCell(hex, fav) {
@@ -158,6 +170,7 @@ SKFE.features.colorTools = (function () {
     cell.addEventListener('click', e => {
       if (fav && e.target && e.target.closest('.skfe-palette-cell-del')) return;
       setColor(hex);
+      commitColorChange();
     });
     return cell;
   }
@@ -183,7 +196,8 @@ SKFE.features.colorTools = (function () {
     ring.style.left = hsv.s + '%';
     ring.style.top = (100 - hsv.v) + '%';
     paletteEl.querySelector('.skfe-palette-hue-ring').style.left = (hsv.h / 360 * 100) + '%';
-    renderPaletteCells();
+    /* 移动端 SV / 色带拖动时 syncUI 每帧都跑；预设色块网格不随 draft 变化，
+       在这里重建 62 个节点是上滑卡顿的主因，移到 openSwatches / 预设增删时重建。 */
   }
   function setColor(hex) {
     const safe = normalizeHex(hex);
@@ -233,13 +247,37 @@ SKFE.features.colorTools = (function () {
     if (!el) return;
     el.addEventListener('pointerdown', e => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+      /* 不加这一句，移动端浏览器会把 SV / 色带上的上滑判成浮窗滚动，
+         随后派发 pointercancel，颜色不再跟手，表现为卡顿。 */
+      e.preventDefault();
       el.setPointerCapture(e.pointerId);
       pick(e);
-      const move = ev => pick(ev);
-      const up = () => el.removeEventListener('pointermove', move);
-      el.addEventListener('pointermove', move);
-      el.addEventListener('pointerup', up, { once: true });
-      el.addEventListener('pointercancel', up, { once: true });
+
+      let pending = null;
+      let raf = 0;
+      const flush = () => {
+        raf = 0;
+        if (!pending) return;
+        const ev = pending;
+        pending = null;
+        pick(ev);
+      };
+      const move = ev => {
+        ev.preventDefault();
+        pending = ev;
+        if (!raf) raf = requestAnimationFrame(flush);
+      };
+      const finish = () => {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (pending) { const ev = pending; pending = null; pick(ev); }
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', finish);
+        el.removeEventListener('pointercancel', finish);
+        commitColorChange();
+      };
+      el.addEventListener('pointermove', move, { passive: false });
+      el.addEventListener('pointerup', finish);
+      el.addEventListener('pointercancel', finish);
     });
   }
 
@@ -302,7 +340,10 @@ SKFE.features.colorTools = (function () {
     const wasDown = pickState.down;
     stopColorPick();
     setEyedropper(false);
-    if (wasDown) showColorToast('已取色 ' + draftColor);
+    if (wasDown) {
+      commitColorChange();
+      showColorToast('已取色 ' + draftColor);
+    }
   }
   function setEyedropper(on) {
     eyedropperOn = !!on;
@@ -324,32 +365,33 @@ SKFE.features.colorTools = (function () {
   }
   function cancelColorPick() {
     setEyedropper(false);
-    closeSwatches(false);
+    closeSwatches();
   }
 
   function openSwatches(input, anchor) {
     if (!input || input.disabled || !paletteEl) return;
     targetInput = input;
     originalColor = normalizeHex(input.value) || '#111111';
+    lastCommittedColor = originalColor;
     paletteOpen = true;
     setEyedropper(false);
     setColor(originalColor);
+    renderPaletteCells();
     switchTab('picker');
     paletteEl.classList.add('open');
     if (backdropEl) backdropEl.classList.add('open');
     requestAnimationFrame(() => positionNear(anchor || input));
   }
-  function closeSwatches(commit) {
+  function closeSwatches() {
     if (!paletteOpen) return;
-    if (commit && targetInput) {
-      applyColorToInput(targetInput, draftColor, true);
-    } else if (targetInput && originalColor && normalizeHex(targetInput.value) !== originalColor) {
-      applyColorToInput(targetInput, originalColor, false);
-    }
+    /* 实时生效：关闭只收起浮窗，不再回滚到打开前的颜色。
+       历史快照由各交互出口的 commitColorChange() 负责。 */
+    commitColorChange();
     setEyedropper(false);
     paletteOpen = false;
     targetInput = null;
     originalColor = null;
+    lastCommittedColor = null;
     if (paletteEl) paletteEl.classList.remove('open');
     if (backdropEl) backdropEl.classList.remove('open');
   }
@@ -374,7 +416,6 @@ SKFE.features.colorTools = (function () {
             '<input class="skfe-palette-hex" type="text" maxlength="7" spellcheck="false" aria-label="颜色十六进制值">' +
             '<button type="button" class="skfe-palette-add" title="加入预设">＋</button>' +
             '<button type="button" class="skfe-palette-eyedropper" title="画面吸色" aria-label="画面吸色"><svg viewBox="0 0 24 24"><path d="m14 4 6 6-8 8H6v-6z"/><path d="m12 6 6 6"/></svg></button>' +
-            '<button type="button" class="skfe-palette-confirm">确定</button>' +
           '</div>' +
         '</div>' +
         '<div data-view="preset" hidden>' +
@@ -410,8 +451,7 @@ SKFE.features.colorTools = (function () {
     paletteEl.querySelectorAll('.skfe-palette-tab').forEach(b => {
       b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); switchTab(b.dataset.tab); });
     });
-    paletteEl.querySelector('.skfe-palette-close').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeSwatches(false); });
-    paletteEl.querySelector('.skfe-palette-confirm').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeSwatches(true); });
+    paletteEl.querySelector('.skfe-palette-close').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeSwatches(); });
     paletteEl.querySelector('.skfe-palette-add').addEventListener('click', e => {
       e.preventDefault(); e.stopPropagation();
       if (!savedSwatches.includes(draftColor)) {
@@ -424,7 +464,7 @@ SKFE.features.colorTools = (function () {
     eyedropperBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setEyedropper(!eyedropperOn); });
     hexInput.addEventListener('change', e => {
       const v = normalizeHex(e.target.value);
-      if (v) setColor(v); else e.target.value = draftColor;
+      if (v) { setColor(v); commitColorChange(); } else e.target.value = draftColor;
     });
     bindDrag(svBox, e => {
       const rect = svBox.getBoundingClientRect();
@@ -457,7 +497,7 @@ SKFE.features.colorTools = (function () {
       const inp = e.target && e.target.closest ? e.target.closest('input[type="color"]') : null;
       if (!inp || inp.disabled) return;
       /* 必须先阻止默认行为再判断节流：同一次点击会先触发 pointerdown、再触发 click，
-         若节流命中时直接 return，click 的默认动作仍会弹出系统/浏览器调色盘。 */
+         若节流命中时直接 return，click 的默认动作仍会弹出系统调色盘。 */
       e.preventDefault();
       e.stopPropagation();
       const now = Date.now();

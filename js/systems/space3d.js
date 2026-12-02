@@ -1808,10 +1808,42 @@
   }
 
   function cameraPanScale(cam) {
-    /* 平移灵敏度跟随摄像机自身深度，不再做上下限截断；深度为 0 时退化为 1。 */
+    /* 恢复线上已发布版本（v8.0.2）：平移灵敏度跟随摄像机自身深度，
+       不做上下限截断；深度为 0 时退化为 1。 */
     var z = Math.abs(finite(cam && cam.position && cam.position.z) || 0);
     var s = z / 1200;
     return Number.isFinite(s) && s !== 0 ? s : 1;
+  }
+
+  /* 摄像机视角缩放与 2D 看齐：2D 每格滚轮是 ×1.1 / ×0.9，双指是 ×(dist/lastDist)。
+     3D 改为按“机位到焦点”的距离做同样的乘性缩放，不再沿 forward 加性 dolly。 */
+  var CAM_ZOOM_MIN_DISTANCE = 120;
+  var CAM_ZOOM_MAX_DISTANCE = 12000;
+  function cameraZoomFocus(cam) {
+    if (cam && cam.targetId) {
+      var t = getObjectWorldPosition(cam.targetId);
+      if (t) return { x: t.x, y: t.y, z: t.z };
+    }
+    return { x: 0, y: 0, z: 0 };
+  }
+  function zoomCameraByFactor(cam, factor) {
+    if (!cam || !(Number.isFinite(factor) && factor > 0)) return cam;
+    var p = cam.position || {};
+    var px = finite(p.x), py = finite(p.y), pz = finite(p.z);
+    px = px == null ? 0 : px;
+    py = py == null ? 0 : py;
+    pz = pz == null ? -1200 : pz;
+    var a = cameraZoomFocus(cam);
+    var vx = px - a.x, vy = py - a.y, vz = pz - a.z;
+    var d = Math.hypot(vx, vy, vz);
+    if (!(d > 0)) {
+      d = Math.max(1, Math.abs(pz));
+      vx = 0; vy = 0; vz = pz < 0 ? -d : d;
+    }
+    var next = Math.min(CAM_ZOOM_MAX_DISTANCE, Math.max(CAM_ZOOM_MIN_DISTANCE, d * factor));
+    var k = next / d;
+    cam.position = { x: a.x + vx * k, y: a.y + vy * k, z: a.z + vz * k };
+    return cam;
   }
 
   function findObjectMesh(id) {
@@ -2499,10 +2531,12 @@
       var camOrbit = readCameraData();
       if (!camOrbit) return;
       camOrbit.rotation = camOrbit.rotation || { x: 0, y: 0, z: 0 };
-      /* R55：灵敏度向自由观察视角看齐并略快一点（0.5°/px），拖动跟手不拖沓。
-         摄像机视角拖拽不夹 ±180°，超过后继续按真实累计值旋转。 */
-      camOrbit.rotation.y = (finite(gesture.cam.rotation && gesture.cam.rotation.y) || 0) - (e.clientX - gesture.x) * 0.5 * cameraSensitivity;
-      camOrbit.rotation.x = (finite(gesture.cam.rotation && gesture.cam.rotation.x) || 0) - (e.clientY - gesture.y) * 0.5 * cameraSensitivity;
+      /* 触摸端与自由观察视角同速：0.006 rad/px ≈ 0.34°/px（原来 0.5°/px 快 1.45 倍，
+         手机上单指轻扫就转过头）。鼠标端保持线上版本不变。摄像机视角不夹 ±180°。 */
+      var touchInput = !!(e.pointerType && String(e.pointerType).indexOf('touch') >= 0);
+      var rotRate = touchInput ? (0.006 * 180 / Math.PI) : 0.5;
+      camOrbit.rotation.y = (finite(gesture.cam.rotation && gesture.cam.rotation.y) || 0) - (e.clientX - gesture.x) * rotRate * cameraSensitivity;
+      camOrbit.rotation.x = (finite(gesture.cam.rotation && gesture.cam.rotation.x) || 0) - (e.clientY - gesture.y) * rotRate * cameraSensitivity;
       writeCameraDataLive(camOrbit);
       return;
     }
@@ -2527,18 +2561,42 @@
     if (cameraViewActive && gesture && gesture.type === 'cameraPinch' && pointers.size >= 2) {
       var camPinch = readCameraData();
       if (!camPinch || !pinchStart || !pinchStart.cam) return;
+      /* 恢复线上已发布版本（v8.0.2）：鼠标端双指缩放沿相机 forward 推拉，
+         平移 + 推拉都从 pinchStart.cam 起始快照绝对计算，不逐帧累积。
+         触摸端改用与自由视角同款乘性指距比例与视距平移比例。 */
       var basisPinch = cameraBasis(pinchStart.cam.rotation);
-      var pinchScale = cameraPanScale(pinchStart.cam);
       var nowDist = Math.max(1, distanceOfPointers());
       var midNow = midpointOfPointers();
       var dxPinch = midNow.x - pinchStart.mid.x;
       var dyPinch = midNow.y - pinchStart.mid.y;
-      var dolly = (pinchStart.dist - nowDist) * pinchScale * 3;
       var basePinch = pinchStart.cam.position || { x: 0, y: 0, z: -1200 };
+      var bx = finite(basePinch.x) == null ? 0 : finite(basePinch.x);
+      var by = finite(basePinch.y) == null ? 0 : finite(basePinch.y);
+      var bz = finite(basePinch.z) == null ? -1200 : finite(basePinch.z);
+      var dolly;
+      var pinchScale;
+      var touchPinch = !!(e.pointerType && String(e.pointerType).indexOf('touch') >= 0);
+      if (touchPinch) {
+        /* 触摸端与自由视角同款手感：缩放用「指距比例」乘性算法（张开 2× → 视距减半），
+           平移比例用视距 ×0.0014，与自由视角 pinch/pan 完全一致。
+           视距取相机沿 forward 的深度（不是到原点的距离），保证推拉严格沿视线、画面中心不漂。 */
+        var d0 = Math.max(1, Math.abs(bz));
+        var dNext = Math.min(CAM_ZOOM_MAX_DISTANCE, Math.max(CAM_ZOOM_MIN_DISTANCE,
+          d0 * (pinchStart.dist / nowDist)));
+        /* 张开手指(nowDist↑)→ dNext↓ → 视距变小=拉近。
+           forward 是相机朝向(rotation=0 时指向 -Z)，相机在 -Z 侧朝 +Z 看场景，
+           拉近要沿 forward 反方向(即 +Z)移动 → dolly = dNext - d0（为负）。 */
+        dolly = dNext - d0;
+        pinchScale = dNext * 0.0014 * cameraSensitivity;
+      } else {
+        /* 鼠标端保持线上已发布版本：加性差量 dolly + |z|/1200 平移比例。 */
+        pinchScale = cameraPanScale(pinchStart.cam);
+        dolly = (pinchStart.dist - nowDist) * pinchScale * 3;
+      }
       camPinch.position = {
-        x: (finite(basePinch.x) || 0) - basisPinch.right.x * dxPinch * pinchScale + basisPinch.up.x * dyPinch * pinchScale + basisPinch.forward.x * dolly,
-        y: (finite(basePinch.y) || 0) - basisPinch.right.y * dxPinch * pinchScale + basisPinch.up.y * dyPinch * pinchScale + basisPinch.forward.y * dolly,
-        z: (finite(basePinch.z) == null ? -1200 : finite(basePinch.z)) - basisPinch.right.z * dxPinch * pinchScale + basisPinch.up.z * dyPinch * pinchScale + basisPinch.forward.z * dolly
+        x: bx - basisPinch.right.x * dxPinch * pinchScale + basisPinch.up.x * dyPinch * pinchScale + basisPinch.forward.x * dolly,
+        y: by - basisPinch.right.y * dxPinch * pinchScale + basisPinch.up.y * dyPinch * pinchScale + basisPinch.forward.y * dolly,
+        z: bz - basisPinch.right.z * dxPinch * pinchScale + basisPinch.up.z * dyPinch * pinchScale + basisPinch.forward.z * dolly
       };
       writeCameraDataLive(camPinch);
       return;
@@ -2631,10 +2689,11 @@
     if (cameraViewActive) {
       var cam = readCameraData();
       if (!cam) return;
+      /* 恢复线上已发布版本（v8.0.2）：滚轮沿相机 forward 推拉，
+         真正的靠近/远离画面中心；每格约 15%，方向相反即为拉远。 */
       var basis = cameraBasis(cam.rotation);
       var p = cam.position || {};
       var zoomBase = Math.max(1, Math.abs(finite(p.z) || 0));
-      /* R55：每格前后移动约 15%（原 10% 偏钝），方向相反即为拉远。 */
       var dolly = (e.deltaY > 0 ? -1 : 1) * zoomBase * 0.15 * cameraSensitivity;
       cam.position = {
         x: (finite(p.x) || 0) + basis.forward.x * dolly,

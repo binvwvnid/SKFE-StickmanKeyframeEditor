@@ -2685,6 +2685,7 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
     width: min(420px, calc(100vw - 24px));
     max-height: min(720px, calc(100vh - 24px));
     overflow: auto;
+    overscroll-behavior: contain;
     background: var(--bg-panel);
     border: 1px solid var(--border-color);
     border-radius: 16px;
@@ -2734,6 +2735,7 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
     border: 1px solid var(--border-color);
     overflow: hidden;
     margin-bottom: 12px;
+    touch-action: none;
     background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(0, 100%, 50%));
   }
   .skfe-palette-sv-ring, .skfe-palette-hue-ring {
@@ -2749,6 +2751,7 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
     position: relative;
     width: 100%; height: 26px;
     border-radius: 13px;
+    touch-action: none;
     background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
     margin-bottom: 14px;
   }
@@ -2772,7 +2775,7 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
     text-transform: uppercase;
   }
   .skfe-palette-hex:focus { outline: none; border-color: var(--color-primary); box-shadow: var(--focus-ring); }
-  .skfe-palette-add, .skfe-palette-eyedropper, .skfe-palette-confirm {
+  .skfe-palette-add, .skfe-palette-eyedropper {
     height: 40px; flex: none;
     border: none; border-radius: 9px;
     cursor: pointer;
@@ -2788,8 +2791,6 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
   .skfe-palette-eyedropper svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; }
   .skfe-palette-add:hover, .skfe-palette-eyedropper:hover { background: var(--btn-hover); }
   .skfe-palette-eyedropper.active { background: var(--color-primary); color: var(--color-primary-text); }
-  .skfe-palette-confirm { padding: 0 14px; background: var(--color-primary); color: var(--color-primary-text); }
-  .skfe-palette-confirm:hover { background: var(--color-primary-hover); }
   .skfe-palette-label { font-size: 11px; color: var(--text-sub); margin: 10px 0 6px; }
   .skfe-palette-label:first-child { margin-top: 0; }
   .skfe-palette-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 7px; }
