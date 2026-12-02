@@ -1705,8 +1705,9 @@
     return cam;
   }
 
-  function writeCameraData(cam) {
-    if (!dataApi || !cam) return;
+  /* R55：把相机写回 3D 数据槽。跟随目标时要把绝对机位换算成相对偏移。 */
+  function putCameraIntoState(cam) {
+    if (!dataApi || !cam) return false;
     if (cam.targetId) {
       var target = getObjectWorldPosition(cam.targetId);
       if (target) {

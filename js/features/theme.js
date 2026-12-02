@@ -28,7 +28,7 @@ SKFE.features.theme = (function () {
     canvasBg: '#f7f5ea', canvasAlpha: 1,
     panelBg: '#f9c3c5', panelAlpha: 0.36,
     btnBg: '#f7f5ea', btnHover: '#f0a29f',
-    primary: '#ed9e94',
+    primary: '#DFBFE6',
     textMain: '#551029', textSub: '#b92d5d',
     borderColor: '#f9c3c5',
     /* 面板背景渐变：默认 Pink 开启（其他预设不带这些字段，保持纯色） */
@@ -190,7 +190,7 @@ SKFE.features.theme = (function () {
               canvasBg: '#f7f5ea', canvasAlpha: 1,
               panelBg: '#f9c3c5', panelAlpha: 0.36, 
               btnBg: '#f7f5ea', btnHover: '#f0a29f', 
-              primary: '#ed9e94', textMain: '#551029', textSub: '#b92d5d', borderColor: '#f9c3c5',
+              primary: '#DFBFE6', textMain: '#551029', textSub: '#b92d5d', borderColor: '#f9c3c5',
               gradEnabled: true, gradStart: '#f7f5ea', gradEnd: '#ff243a', gradAngle: 5, gradAlpha: 0.37
             } 
           },

@@ -14935,6 +14935,10 @@ function togglePin(part) {
 
   function syncUI() {
     const isFig = AppState.selected && AppState.selected.type === 'figure';
+    /* 本独立版只支持普通火柴人：figLike 与 figure 完全等价。
+       缺失这个变量会让 syncUI() 在这里抛错，事件总线吞掉异常后
+       属性面板后半段（挂载点、蒙版、导出等）全部停止刷新。 */
+    const isFigLike = isFig;
     const isAcc = AppState.selected && AppState.selected.type === 'acc';
     const isVideoClip = AppState.selected && AppState.selected.type === 'videoClip';
     const isAudioClip = AppState.selected && AppState.selected.type === 'audioClip';
@@ -17455,6 +17459,21 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
 
     const s3GridToggle = document.getElementById('btnS3ExportGrid');
     if (s3GridToggle) s3GridToggle.style.display = enabled ? '' : 'none';
+    /* 整组「3D 地面」只在 3D 模式出现，地面 / 高清 / 准心 / 灵敏度必须随模式一起打开。 */
+    const groundTitle = document.querySelector('[data-i18n="adv.grp3DGround"]');
+    const groundRow = groundTitle && groundTitle.nextElementSibling;
+    if (groundTitle) groundTitle.style.display = enabled ? '' : 'none';
+    if (groundRow && groundRow.classList.contains('adv-group-row')) groundRow.style.display = enabled ? '' : 'none';
+    const groundCustomBtn = document.getElementById('btnGroundColorCustom');
+    const groundColorWrap = document.getElementById('groundColorWrap');
+    const hdPreviewBtn = document.getElementById('btnS3HDPreview');
+    const cameraReticleBtn = document.getElementById('btnS3CameraReticle');
+    if (groundCustomBtn) groundCustomBtn.style.display = enabled ? '' : 'none';
+    if (groundColorWrap) groundColorWrap.style.display = enabled ? '' : 'none';
+    if (hdPreviewBtn) hdPreviewBtn.style.display = enabled ? '' : 'none';
+    if (cameraReticleBtn) cameraReticleBtn.style.display = enabled ? '' : 'none';
+    const camSensWrap = document.getElementById('camSensWrap');
+    if (camSensWrap) camSensWrap.style.display = enabled ? '' : 'none';
 
     if (s3ModeBtn) {
       s3ModeBtn.textContent = enabled ? '关闭 3D（返回 2D）' : '开启 3D';

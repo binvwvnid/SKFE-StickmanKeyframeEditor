@@ -8,11 +8,11 @@
     --text-sub: #858b95; /* 次要文字颜色：中灰色，用于提示、标签 */
     --btn-bg: #f4f5f7; /* 普通按钮背景色：浅灰色 */
     --btn-hover: #eceef2; /* 普通按钮悬浮时的背景色：稍深的浅灰色 */
-    --color-primary: #7d9bc4; /* 主题激活色（主色）：莫兰迪蓝，用于选中状态、强调按钮 */
-    --color-primary-hover: #6d8bb5; /* 主题激活色的悬浮状态：稍深的莫兰迪蓝 */
+    --color-primary: #DFBFE6; /* 主题激活色（主色）：Pink 主题紫色，用于选中状态、强调按钮 */
+    --color-primary-hover: #C4A8CA; /* 主题激活色的悬浮状态：稍深的紫色 */
     --color-primary-text: #ffffff; /* 主色背景下的文字颜色：纯白色 */
-    --color-primary-soft: #eef3f9; /* 主色的极浅底色：用于柔和按钮或高亮背景 */
-    --color-primary-soft-hover: #e4ecf6; /* 主色极浅底色的悬浮状态 */
+    --color-primary-soft: #FBF6FC; /* 主色的极浅底色：用于柔和按钮或高亮背景 */
+    --color-primary-soft-hover: #F8F1FA; /* 主色极浅底色的悬浮状态 */
     --color-danger: #b47676; /* 危险/删除操作的主色：暗红色 */
     --color-danger-soft: #f8efef; /* 危险操作的浅底色：极浅红色 */
     --color-danger-soft-hover: #f3e3e3; /* 危险操作浅底色的悬浮状态 */
@@ -782,6 +782,15 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
     color: var(--color-primary-text); font-weight: 600; /* 白色文字，加粗 */
   } /* 开启状态结束 */
   .adv-toggle.on:hover { background: var(--color-primary-hover); color: var(--color-primary-text); } /* 开启悬浮状态 */
+  /* 3D 地面整组控件：2D 隐藏，进入 3D 才显示；CSS 与 updateSpace3DPanel() 双保险。 */
+  #btnS3ExportGrid, #btnGroundColorCustom, #btnS3HDPreview, #btnS3CameraReticle,
+  #groundColorWrap, #camSensWrap { display: none; }
+  body.space3d-mode #btnS3ExportGrid,
+  body.space3d-mode #btnGroundColorCustom,
+  body.space3d-mode #btnS3HDPreview,
+  body.space3d-mode #btnS3CameraReticle { display: inline-block !important; }
+  body.space3d-mode #groundColorWrap { display: flex !important; }
+  body.space3d-mode #camSensWrap { display: inline-flex !important; }
   .adv-row .adv-fps-group { /* FPS 设置组 */
     display: inline-flex; align-items: center; gap: 4px; /* 行内弹性布局，间距 4px */
     font-size: 11px; color: var(--text-sub); /* 字号，次要文字色 */
