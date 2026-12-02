@@ -33,6 +33,8 @@
   /* v7.9.6：2D 摄像机是真实元件轨；3D 摄像机是工程级虚拟轨，互不复用。 */
   const CAMERA3D_TRACK_ID = '__camera3d__';
   const CAMERA3D_TRACK_NAME = '3D 摄像机';
+  /* 时间轴停靠位置：resize()/面板布局会在文件后半段声明前就读取，必须提前初始化。 */
+  let timelineDock = 'top';
   const { EventBus } = SKFE.core.eventBus;
   const { darkenColor, hexToRgb, rgbToHex, lerpColor, themeHexToRgba, themeMixHex } = SKFE.core.colorUtils;
   const { along, norm, distToSeg, worldToFigureLocal } = SKFE.core.geometry;
@@ -9653,6 +9655,13 @@ function importActionPresets() {
 
   function getTrackFrame(trackId, idx) {
     const t = AppState.tracks[trackId];
+    /* R47：3D 摄像机无关键帧时永远是一整段clip。即使轨道里残留了被改过的
+       普通帧 / __d 快照，也不能把这些帧读出来，否则时间轴不显示关键帧但画面
+       会突然跳变。统一回工程级 camera3d 状态即可。 */
+    if (isCamera3DTrackId(trackId) && t && t.frames &&
+        !t.frames.some(fr => fr && KF.isKey(fr))) {
+      return makeCamera3DFrame();
+    }
     const slot = getTrackSlot(trackId, idx);
     /* 摄像机轨贯通全片：即使中间槽位仍是普通帧，只要落在两颗关键帧之间，
        也按派生帧求值。这样“两关键帧自动补帧”不依赖 reconcile 是否跑过。 */
@@ -10468,6 +10477,19 @@ function importActionPresets() {
     const to = Math.max(0, Math.min(targetIndex, total - 1));
     if (from === to) return false;
     const reorder = !!(opts && opts.reorder);     /* 按住 Alt 拖动 = 整帧挪位重排 */
+    let actionLabel = reorder ? '调整帧顺序' : '覆盖帧姿态';
+
+    /* R29：默认拖动只允许覆盖真正的空白帧。落点已有内容时不能把那一帧吃掉，
+       而是把源帧插到落点前面——原落点及其后的帧整体右移一格。 */
+    const newFrameMeta = () => {
+      const src = AppState.frames[from] || {};
+      const last = AppState.frames[AppState.frames.length - 1] || {};
+      return {
+        id: ((last.id) || AppState.frames.length) + 1,
+        duration: src.duration || Math.round(1000 / defaultFPS),
+        isTween: !!src.isTween
+      };
+    };
 
     if (isSubTrackMode()) {
       /* 子轨道：只在当前 track 内动，绝不碰其他 track */
@@ -10480,10 +10502,16 @@ function importActionPresets() {
       if (reorder) {
         const [mv] = arr.splice(a, 1);
         arr.splice(b, 0, mv);
-      } else {
+      } else if (KF.kindOf(arr[b]) === 'blank') {
         const mv = arr[a];
         arr[a] = null;
         arr[b] = mv;
+      } else {
+        const mv = arr[a];
+        arr[a] = null;
+        arr.splice(b, 0, mv);
+        AppState.frames.splice(b, 0, newFrameMeta());
+        actionLabel = '插入帧姿态';
       }
       fillLooseFrames(AppState.activeTrackId);
       AppState.currentFrameIndex = b;
@@ -10504,8 +10532,8 @@ function importActionPresets() {
         fillLooseFrames(id);
       }
       AppState.currentFrameIndex = to;
-    } else {
-      /* 全局覆盖：默认行为 —— 落点那一格改用源帧的姿态，源位腾空后补空 */
+    } else if (kfChipKind(to) === 'blank') {
+      /* 落点空白：沿用旧的覆盖语义，源位腾空后补空 */
       for (const id in AppState.tracks) {
         const t = AppState.tracks[id];
         if (!t) continue;
@@ -10520,6 +10548,26 @@ function importActionPresets() {
       const mFrom = AppState.frames[from], mTo = AppState.frames[to];
       if (mFrom && mTo) { mTo.isTween = mFrom.isTween; mTo.duration = mFrom.duration; }
       AppState.currentFrameIndex = to;
+    } else {
+      /* 落点非空：源帧插到落点前，原落点与后续帧右移，不覆盖任何已有内容。 */
+      const movedSlots = [];
+      for (const id in AppState.tracks) {
+        const t = AppState.tracks[id];
+        if (!t) continue;
+        if (!t.frames) t.frames = [];
+        const arr = t.frames;
+        while (arr.length < total) arr.push(null);
+        movedSlots.push({ id: id, slot: arr[from] || null });
+      }
+      for (const item of movedSlots) {
+        const arr = AppState.tracks[item.id].frames;
+        arr[from] = null;
+        arr.splice(to, 0, item.slot);
+        fillLooseFrames(item.id);
+      }
+      AppState.frames.splice(to, 0, newFrameMeta());
+      AppState.currentFrameIndex = to;
+      actionLabel = '插入帧姿态';
     }
 
     /* 重排后重新归一化槽位身份（段内 → 派生，段外悬空派生 → 空白），
@@ -10529,7 +10577,7 @@ function importActionPresets() {
     trimTrailingEmptyFrames();
     /* 先记历史：saveHistory 会 bump thumbVersion，必须早于缩略图重新入队，
        否则刚排好的预览任务会被新版本判废，要再点一帧才出现。 */
-    EventBus.emit('history:save', reorder ? '调整帧顺序' : '覆盖帧姿态');
+    EventBus.emit('history:save', actionLabel);
     invalidateAllFrameThumbs();
     AppState.objects = getCombinedObjectsForRender();
     AppState.selected = isSubTrackMode() ? getActiveTrackObject() : null;
@@ -10553,7 +10601,7 @@ function importActionPresets() {
     if (!bar) return;
     bar.classList.toggle('thumb-mode', frameThumbMode);
     /* v7.2.0：拖动语义写在容器标题上，Alt 重排不靠猜 */
-    bar.title = tr2('frame.dragTitle', '拖动帧块：把这一帧的姿态覆盖到落点，后面跟着延展；按住 Alt 拖动：整帧挪位（重排顺序）');
+    bar.title = tr2('frame.dragTitle', '拖动帧块：落点是空白帧时覆盖，落点已有内容时插入两帧之间；按住 Alt 拖动：整帧挪位（重排顺序）');
 
     if (AppState.currentFrameIndex >= AppState.frames.length) AppState.currentFrameIndex = Math.max(0, AppState.frames.length - 1);
     if (AppState.currentFrameIndex < 0) AppState.currentFrameIndex = 0;
@@ -10589,7 +10637,9 @@ function importActionPresets() {
       const chip = chips[i];
       /* 复位所有每帧变化的状态（旧实现靠重建节点来复位） */
       chip.className = 'frame-chip';
-      chip.style.transform = '';
+      /* R30：DOM 复用复位时保留显式 transform:none。若清空 inline 样式，
+         浏览器会把 none → 空值算成 transform 变化，松手后触发一次无意义过渡。 */
+      chip.style.transform = 'none';
       chip.removeAttribute('title');
       chip.removeAttribute('aria-label');
       delete chip.dataset.kfPartial;
@@ -10777,10 +10827,15 @@ function importActionPresets() {
 
         const onPointerUp = (ev) => {
           clearTimeout(pressTimer);
-          chip.classList.remove('dragging');
-          /* v6.3.1：清掉跟手/让位的位移，重排后由 updateFrameBar 重建 */
-          chip.style.transform = '';
+          /* R30：落位直接落下去。先临时关掉所有帧块的 transform 过渡，
+             再把跟手 / 让位位移清零，避免 0.15s 回弹造成“飞回原位”的误导。 */
+          const savedTransitions = allChips.map(c => c.style.transition);
+          allChips.forEach(c => { c.style.transition = 'none'; });
+          chip.style.transform = 'none';
           allChips.forEach(c => { if (c !== chip) c.style.transform = ''; });
+          chip.classList.remove('dragging');
+          /* 过渡要一直关到 applyFrameMove() / updateFrameBar() 走完，否则
+             重建帧块时复位 transform 仍会触发一次无意义的 transitionstart。 */
           dragRects = null;
           if (dragIndicator) dragIndicator.style.display = 'none';
           document.removeEventListener('pointermove', onPointerMove);
@@ -14925,11 +14980,11 @@ function togglePin(part) {
     btnJoint.disabled = !isFig;
     jointColor.disabled = !isFig;
     jointLen.disabled = !isFig;
-    limbIndepCheckbox.disabled = !isFig;
+    limbIndepCheckbox.disabled = !isFigLike;
     limbIndepCheckbox.checked = isIndep;
     limbIndepPanel.style.display = isIndep ? 'block' : 'none';
     [armLenLInput, armLenRInput, foreArmRatioLInput, foreArmRatioRInput,
-     legLenLInput, legLenRInput, shinRatioLInput, shinRatioRInput].forEach(el => el.disabled = !isFig || !isIndep);
+     legLenLInput, legLenRInput, shinRatioLInput, shinRatioRInput].forEach(el => el.disabled = !isFigLike || !isIndep);
 
     depthEnabledInput.disabled = !isFig;
     depthCustomInput.disabled = !isFig;
@@ -16594,6 +16649,8 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
   const s3CameraBtn = document.getElementById('btnSpace3DCamera');
   const s3GizmoMoveBtn = document.getElementById('s3GizmoMove');
   const s3GizmoRotateBtn = document.getElementById('s3GizmoRotate');
+  const s3CamGizmoMoveBtn = document.getElementById('s3CamGizmoMove');
+  const s3CamGizmoRotateBtn = document.getElementById('s3CamGizmoRotate');
 
   const S3_OBJ_PROPS = ['posX', 'posY', 'posZ', 'rotY', 'rotX', 'rotZ', 'scale'];
   const S3_STEP = { posX: 1, posY: 1, posZ: 1, rotY: 1, rotX: 1, rotZ: 1, scale: 0.01 };
@@ -17159,6 +17216,8 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     const mode = (S3 && S3.getGizmoMode && S3.getGizmoMode()) || 'translate';
     if (s3GizmoMoveBtn) s3GizmoMoveBtn.classList.toggle('on', mode === 'translate');
     if (s3GizmoRotateBtn) s3GizmoRotateBtn.classList.toggle('on', mode === 'rotate');
+    if (s3CamGizmoMoveBtn) s3CamGizmoMoveBtn.classList.toggle('on', mode === 'translate');
+    if (s3CamGizmoRotateBtn) s3CamGizmoRotateBtn.classList.toggle('on', mode === 'rotate');
   }
 
   function changeGizmoMode(mode) {
@@ -17254,7 +17313,7 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     return cur == null ? 0 : cur;
   }
 
-  function set3DCamValue(path, rawValue) {
+  function set3DCamValue(path, rawValue, live) {
     const D = s3Data();
     if (!D) return;
     const state = D.getProjectState();
@@ -17277,8 +17336,15 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
         if (!cam.targetOffset || typeof cam.targetOffset !== 'object') cam.targetOffset = {};
         cam.targetOffset[axis] = value - target[axis];
         D.setProjectState(state);
-        syncCamera3DTrackFromState();
         const S3Apply = window.SKFE && window.SKFE.systems.space3d;
+        if (live) {
+          /* 手柄 pointermove 走轻量路径，避免每帧深拷贝整条轨道 + 全量 syncUI。 */
+          if (S3Apply && S3Apply.writeCameraDataLive) S3Apply.writeCameraDataLive(cam);
+          markCurrentFrameModified();
+          EventBus.emit('need:render');
+          return;
+        }
+        syncCamera3DTrackFromState();
         if (S3Apply && S3Apply.applyExportCameraLive) S3Apply.applyExportCameraLive();
         markCurrentFrameModified();
         EventBus.emit('need:render');
@@ -17288,9 +17354,15 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     }
     cur[parts[parts.length - 1]] = value;
     D.setProjectState(state);
+    const S3 = window.SKFE && window.SKFE.systems.space3d;
+    if (live) {
+      if (S3 && S3.writeCameraDataLive) S3.writeCameraDataLive(cam);
+      markCurrentFrameModified();
+      EventBus.emit('need:render');
+      return;
+    }
     syncCamera3DTrackFromState();
     /* 摄像机视角参数必须实时带动 3D 相机，而不是只改数据等下一次对齐。 */
-    const S3 = window.SKFE && window.SKFE.systems.space3d;
     if (S3 && S3.applyExportCameraLive) S3.applyExportCameraLive();
     markCurrentFrameModified();
     EventBus.emit('need:render');
@@ -17539,6 +17611,8 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
 
   if (s3GizmoMoveBtn) s3GizmoMoveBtn.addEventListener('click', () => changeGizmoMode('translate'));
   if (s3GizmoRotateBtn) s3GizmoRotateBtn.addEventListener('click', () => changeGizmoMode('rotate'));
+  if (s3CamGizmoMoveBtn) s3CamGizmoMoveBtn.addEventListener('click', () => changeGizmoMode('translate'));
+  if (s3CamGizmoRotateBtn) s3CamGizmoRotateBtn.addEventListener('click', () => changeGizmoMode('rotate'));
 
   if (s3BillboardBtn) {
     s3BillboardBtn.addEventListener('click', () => {
@@ -19588,6 +19662,104 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     return !cb || !!cb.checked;
   }
 
+  /* R14：地面自定义颜色开关 / 颜色选择器实时作用到 3D 地面网格。
+     R49：这是查看偏好，和 3D 高清预览一样写入本地缓存，刷新 / 重开工程后保留。 */
+  const GROUND_COLOR_CUSTOM_KEY = 'skfe_s3_ground_color_custom_v1';
+  const GROUND_COLOR_VALUE_KEY = 'skfe_s3_ground_color_value_v1';
+  function applyGroundColorSetting(persist) {
+    const cb = document.getElementById('groundColorCustom');
+    const input = document.getElementById('groundColor');
+    const custom = !!(cb && cb.checked);
+    const color = (input && /^#[0-9a-f]{6}$/i.test(input.value)) ? input.value : '#ed9e94';
+    const S3 = window.SKFE && window.SKFE.systems.space3d;
+    if (S3 && typeof S3.setGroundColor === 'function') S3.setGroundColor(custom, color);
+    const wrap = document.getElementById('groundColorWrap');
+    if (wrap) wrap.style.opacity = custom ? '1' : '.45';
+    if (persist !== false) {
+      try {
+        localStorage.setItem(GROUND_COLOR_CUSTOM_KEY, custom ? '1' : '0');
+        localStorage.setItem(GROUND_COLOR_VALUE_KEY, color);
+      } catch (_) {}
+    }
+  }
+  const groundColorCustomCb = document.getElementById('groundColorCustom');
+  const groundColorInputEl = document.getElementById('groundColor');
+  {
+    let cachedCustom = false;
+    let cachedColor = '#ed9e94';
+    try {
+      cachedCustom = localStorage.getItem(GROUND_COLOR_CUSTOM_KEY) === '1';
+      const v = localStorage.getItem(GROUND_COLOR_VALUE_KEY);
+      if (v && /^#[0-9a-f]{6}$/i.test(v)) cachedColor = v;
+    } catch (_) {}
+    if (groundColorCustomCb) groundColorCustomCb.checked = cachedCustom;
+    if (groundColorInputEl) groundColorInputEl.value = cachedColor;
+    applyGroundColorSetting(false);
+    syncAdvToggles();
+  }
+  if (groundColorCustomCb) groundColorCustomCb.addEventListener('change', () => applyGroundColorSetting(true));
+  if (groundColorInputEl) groundColorInputEl.addEventListener('input', () => applyGroundColorSetting(true));
+
+  /* R18/R24：高清预览开关。开关是查看偏好，写入本地缓存，刷新 / 重开工程后保留。 */
+  const HD_PREVIEW_KEY = 'skfe_s3_hd_preview_v1';
+  const hdPreviewCb = document.getElementById('s3HDPreview');
+  if (hdPreviewCb) {
+    let hdPreviewCached = false;
+    try { hdPreviewCached = localStorage.getItem(HD_PREVIEW_KEY) === '1'; } catch (_) {}
+    hdPreviewCb.checked = hdPreviewCached;
+    const S3Cached = window.SKFE && window.SKFE.systems.space3d;
+    if (S3Cached && typeof S3Cached.setHDPreview === 'function') S3Cached.setHDPreview(hdPreviewCached);
+    syncAdvToggles();
+    hdPreviewCb.addEventListener('change', () => {
+      const S3 = window.SKFE && window.SKFE.systems.space3d;
+      if (S3 && typeof S3.setHDPreview === 'function') S3.setHDPreview(!!hdPreviewCb.checked);
+      try { localStorage.setItem(HD_PREVIEW_KEY, hdPreviewCb.checked ? '1' : '0'); } catch (_) {}
+    });
+  }
+
+  /* R57：视角准心开关。查看偏好写入本地缓存，刷新 / 重开工程后保留。 */
+  const CAMERA_RETICLE_KEY = 'skfe_s3_camera_reticle_v1';
+  const cameraReticleCb = document.getElementById('s3CameraReticle');
+  if (cameraReticleCb) {
+    let reticleCached = false;
+    try { reticleCached = localStorage.getItem(CAMERA_RETICLE_KEY) === '1'; } catch (_) {}
+    cameraReticleCb.checked = reticleCached;
+    const S3Cached = window.SKFE && window.SKFE.systems.space3d;
+    if (S3Cached && typeof S3Cached.setCameraReticle === 'function') S3Cached.setCameraReticle(reticleCached);
+    syncAdvToggles();
+    cameraReticleCb.addEventListener('change', () => {
+      const S3 = window.SKFE && window.SKFE.systems.space3d;
+      if (S3 && typeof S3.setCameraReticle === 'function') S3.setCameraReticle(!!cameraReticleCb.checked);
+      try { localStorage.setItem(CAMERA_RETICLE_KEY, cameraReticleCb.checked ? '1' : '0'); } catch (_) {}
+    });
+  }
+
+  /* R58：摄像机视角灵敏度滑条。旋转 / 平移 / 缩放统一倍率，查看偏好写入本地缓存。 */
+  const CAM_SENS_KEY = 'skfe_s3_camera_sensitivity_v1';
+  const camSensSlider = document.getElementById('camSensSlider');
+  const camSensVal = document.getElementById('camSensVal');
+  if (camSensSlider) {
+    let cachedSens = 1;
+    try {
+      const v = parseFloat(localStorage.getItem(CAM_SENS_KEY));
+      if (Number.isFinite(v)) cachedSens = Math.min(3, Math.max(0.2, v));
+    } catch (_) {}
+    camSensSlider.value = String(cachedSens);
+    if (camSensVal) camSensVal.textContent = cachedSens.toFixed(1) + '×';
+    const S3Cached = window.SKFE && window.SKFE.systems.space3d;
+    if (S3Cached && typeof S3Cached.setCameraSensitivity === 'function') S3Cached.setCameraSensitivity(cachedSens);
+    camSensSlider.addEventListener('input', () => {
+      const v = parseFloat(camSensSlider.value);
+      const sens = Number.isFinite(v) ? v : 1;
+      const S3 = window.SKFE && window.SKFE.systems.space3d;
+      if (S3 && typeof S3.setCameraSensitivity === 'function') S3.setCameraSensitivity(sens);
+      if (camSensVal) camSensVal.textContent = sens.toFixed(1) + '×';
+    });
+    camSensSlider.addEventListener('change', () => {
+      try { localStorage.setItem(CAM_SENS_KEY, camSensSlider.value); } catch (_) {}
+    });
+  }
+
   /* 导出图片 */
   function exportImage(format) {
     const hd = exportHDCheckbox.checked;
@@ -19714,7 +19886,6 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
 
   /* ---------------- 时间轴置顶 / 置底 ---------------- */
   const TIMELINE_DOCK_KEY = 'skfe_timeline_dock_v1';
-  let timelineDock = 'top';
 
   /* ==================== v7.0.5：控制面板分区（底部固定入口栏） ====================
      设计：面板 = 拖动条 + 可滚动区(#uiScroll) + 固定底部栏(#uiBottomBar)。
@@ -19872,6 +20043,15 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
         '#btnTimelineDock'
       ]);
       makeAdvGroup('adv.grpFrames', '帧操作', ['#btnClearAllFrames', '#btnClearOtherFrames']);
+      /* R14：地面网格开关从导出分组迁入独立的「3D 地面」分组。 */
+      makeAdvGroup('adv.grp3DGround', '3D 地面', [
+        '.adv-toggle[data-toggle="s3ExportGrid"]',
+        '.adv-toggle[data-toggle="groundColorCustom"]',
+        '#groundColorWrap',
+        '.adv-toggle[data-toggle="s3HDPreview"]',
+        '.adv-toggle[data-toggle="s3CameraReticle"]',
+        '#camSensWrap'
+      ]);
       /* 用户要求：把“元件浮条 / 自定义按键浮条”放到高级面板“其他”下面，作为快捷浮条入口。 */
       makeAdvGroup('adv.grpShortcut', '快捷浮条', [
         '.adv-toggle[data-toggle="objStripFloatCheck"]',
@@ -20343,13 +20523,19 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     const total = Math.max(1, AppState.frames.length);
     const t = ensureCamera3DTrack();
     const base = makeCamera3DFrame();
+    /* R47：没有任何关键帧时，3D 摄像机是整段clip：所有帧必须完全同步。
+       旧工程可能残留逐帧快照（__d）但没有 __k，这里必须一律覆盖，不能
+       再像以前那样遇到 camera3d 帧就 continue，否则会出现「没关键帧却有几帧不同」。 */
+    const hasKey = t.frames.some(fr => fr && KF.isKey(fr));
     for (let i = 0; i < total; i++) {
       const prev = t.frames[i];
-      if (!force && prev && prev.type === 'camera3d') continue;
+      if (!force && hasKey && prev && prev.type === 'camera3d') continue;
       let fr;
       try { fr = JSON.parse(JSON.stringify(base)); } catch (_) { fr = Object.assign({}, base); }
       if (prev && prev.__k) fr.__k = prev.__k;
-      if (prev && prev.__d) fr.__d = prev.__d;
+      /* 无关键帧时不能继承 __d：派生标记正是「悄悄改过某一帧」的来源。 */
+      if (!hasKey || force) delete fr.__d;
+      else if (prev && prev.__d) fr.__d = prev.__d;
       t.frames[i] = fr;
     }
     return t;
@@ -20389,6 +20575,22 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
     const idx = AppState.currentFrameIndex;
     const prev = t.frames[idx];
     const frame = makeCamera3DFrame();
+
+    /* R33：3D 摄像机也是 clip。没有任何关键帧时，一条镜头贯穿全片，
+       改任意参数都要同步到所有帧；否则切帧会把当前参数覆盖回旧的逐帧快照。 */
+    const hasKey = t.frames.some(fr => fr && KF.isKey(fr));
+    if (!hasKey) {
+      const total = Math.max(1, AppState.frames.length);
+      t.frames.length = total;
+      for (let i = 0; i < total; i++) {
+        let fr;
+        try { fr = JSON.parse(JSON.stringify(frame)); } catch (_) { fr = Object.assign({}, frame); }
+        t.frames[i] = fr;
+      }
+      bumpKfEval();
+      return;
+    }
+
     if (prev && prev.__k) frame.__k = prev.__k;
     t.frames[idx] = frame;
     /* 当前槽位可能被改写成普通帧，派生帧缓存必须失效，否则改参数后落关键帧还会读到旧值。 */
@@ -20596,6 +20798,29 @@ const spatialGroupVals = spatialReadGroups(AppState.selected);
       },
       endFigureJointDrag: () => {
         EventBus.emit('need:syncUI');
+      },
+      /* 摄像机参数面板复用同一套 3D 手柄，写入 camera3d 的 position / rotation。 */
+      isCameraGizmoTarget: () => s3PanelMode === 'camera' && is3DModeActive(),
+      getCameraGizmoTransform: () => ({
+        posX: get3DCamValue('position.x'), posY: get3DCamValue('position.y'), posZ: get3DCamValue('position.z'),
+        rotX: get3DCamValue('rotation.x'), rotY: get3DCamValue('rotation.y'), rotZ: get3DCamValue('rotation.z')
+      }),
+      setCameraGizmoTransform: (patch) => {
+        if (!patch) return;
+        const map = {
+          posX: 'position.x', posY: 'position.y', posZ: 'position.z',
+          rotX: 'rotation.x', rotY: 'rotation.y', rotZ: 'rotation.z'
+        };
+        Object.keys(map).forEach(k => {
+          if (patch[k] !== undefined && patch[k] !== null && Number.isFinite(patch[k])) set3DCamValue(map[k], patch[k], true);
+        });
+      },
+      endCameraGizmoDrag: () => {
+        syncCamera3DTrackFromState();
+        const S3 = window.SKFE && window.SKFE.systems.space3d;
+        if (S3 && S3.commitCameraGesture) S3.commitCameraGesture();
+        updateSpace3DPanel();
+        window.dispatchEvent(new CustomEvent('skfe:autoarchive-now'));
       },
       /* 阶段 5：3D 变换手柄直接读写既有 3D 属性，不改独立数据格式。 */
       getObject3DTransform: () => {

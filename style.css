@@ -2661,3 +2661,176 @@ svg.skfe-ic { /* 直接由 SKFEIcon() 拼进 innerHTML 时用（后面总跟着�
   /* 阶段 3：3D 基础滑条只在 3D 查看模式显示，避免影响 2D 面板布局。 */
   .space3d-row { display: none !important; }
   body.space3d-mode .space3d-row { display: flex !important; }
+
+  /* ===== v8.1.8：统一 SKFE 调色盘浮窗 =====
+     所有 input[type=color] 由 color-tools.js 全局接管，不再调用系统取色器。 */
+  .skfe-color-input { cursor: pointer; }
+  /* v8.1.9：外层只作为定位容器，不再压暗界面，也不拦截调色盘外部点击。 */
+  .skfe-palette-backdrop { position: fixed; inset: 0; display: none; z-index: 10000; pointer-events: none; background: transparent; }
+  .skfe-palette-backdrop.open { display: block; }
+  .skfe-palette-float {
+    position: fixed;
+    pointer-events: auto;
+    left: 12px; top: 12px;
+    z-index: 10001;
+    width: min(420px, calc(100vw - 24px));
+    max-height: min(720px, calc(100vh - 24px));
+    overflow: auto;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, .18);
+    color: var(--text-main);
+  }
+  .skfe-palette-top {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 28px;
+    gap: 6px;
+    padding: 12px 12px 10px;
+  }
+  .skfe-palette-tab {
+    border: 1px solid var(--border-color);
+    background: var(--bg-input);
+    color: var(--text-sub);
+    border-radius: 9px;
+    padding: 7px 2px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .skfe-palette-tab:hover { background: var(--btn-hover); color: var(--text-main); }
+  .skfe-palette-tab.active {
+    background: var(--color-primary);
+    border-color: var(--color-primary);
+    color: var(--color-primary-text);
+  }
+  .skfe-palette-close {
+    width: 28px; height: 28px;
+    align-self: center;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-sub);
+    cursor: pointer;
+    padding: 0;
+    font-size: 20px;
+    line-height: 1;
+  }
+  .skfe-palette-close:hover { background: transparent; color: var(--text-main); }
+  .skfe-palette-body { padding: 0 14px 14px; }
+  .skfe-palette-sv {
+    position: relative;
+    width: 100%; height: 170px;
+    border-radius: 14px;
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+    margin-bottom: 12px;
+    background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(0, 100%, 50%));
+  }
+  .skfe-palette-sv-ring, .skfe-palette-hue-ring {
+    position: absolute;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .38);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .skfe-palette-sv-ring { width: 26px; height: 26px; }
+  .skfe-palette-hue {
+    position: relative;
+    width: 100%; height: 26px;
+    border-radius: 13px;
+    background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+    margin-bottom: 14px;
+  }
+  .skfe-palette-hue-ring { width: 18px; height: 18px; top: 50%; border-width: 2.5px; }
+  .skfe-palette-row { display: flex; gap: 10px; align-items: center; }
+  .skfe-palette-preview {
+    width: 40px; height: 40px; flex: none;
+    border-radius: 9px;
+    border: 1px solid var(--border-color);
+    background: #111;
+  }
+  .skfe-palette-hex {
+    flex: 1; min-width: 0; height: 40px;
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    background: var(--bg-input);
+    color: var(--text-main);
+    padding: 0 12px;
+    font-size: 15px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+  .skfe-palette-hex:focus { outline: none; border-color: var(--color-primary); box-shadow: var(--focus-ring); }
+  .skfe-palette-add, .skfe-palette-eyedropper, .skfe-palette-confirm {
+    height: 40px; flex: none;
+    border: none; border-radius: 9px;
+    cursor: pointer;
+    font-size: 13px; font-weight: 700;
+  }
+  .skfe-palette-add, .skfe-palette-eyedropper {
+    width: 40px;
+    background: var(--bg-input);
+    color: var(--text-main);
+  }
+  .skfe-palette-add { font-size: 21px; }
+  .skfe-palette-eyedropper { display: flex; align-items: center; justify-content: center; padding: 0; }
+  .skfe-palette-eyedropper svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  .skfe-palette-add:hover, .skfe-palette-eyedropper:hover { background: var(--btn-hover); }
+  .skfe-palette-eyedropper.active { background: var(--color-primary); color: var(--color-primary-text); }
+  .skfe-palette-confirm { padding: 0 14px; background: var(--color-primary); color: var(--color-primary-text); }
+  .skfe-palette-confirm:hover { background: var(--color-primary-hover); }
+  .skfe-palette-label { font-size: 11px; color: var(--text-sub); margin: 10px 0 6px; }
+  .skfe-palette-label:first-child { margin-top: 0; }
+  .skfe-palette-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 7px; }
+  .skfe-palette-cell {
+    position: relative;
+    width: 100%; min-width: 0; aspect-ratio: 1 / 1;
+    border-radius: 9px;
+    border: 1px solid rgba(0, 0, 0, .12);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .04);
+    cursor: pointer;
+  }
+  .skfe-palette-cell.active { outline: 2.5px solid var(--color-primary); outline-offset: 2px; }
+  .skfe-palette-cell.fav { cursor: default; }
+  .skfe-palette-cell-del {
+    position: absolute; right: 0; top: 0;
+    transform: translate(50%, -50%);
+    width: 16px; height: 16px;
+    min-width: 16px; min-height: 16px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-main);
+    padding: 0;
+    font-size: 14px; line-height: 16px;
+    cursor: pointer;
+    z-index: 2;
+  }
+  .skfe-palette-hint {
+    display: none;
+    position: fixed;
+    left: 50%; bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 10002;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--color-primary);
+    color: var(--color-primary-text);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  @media (max-width: 640px), (hover: none) {
+    .skfe-palette-backdrop.open { background: transparent; }
+    .skfe-palette-float {
+      left: 0 !important; right: 0; top: auto !important; bottom: 0;
+      width: 100%; max-height: 82vh;
+      border-bottom: none;
+      border-radius: 18px 18px 0 0;
+      padding-bottom: env(safe-area-inset-bottom);
+      box-shadow: 0 -10px 34px rgba(0, 0, 0, .18);
+    }
+    .skfe-palette-top { padding-top: 12px; }
+    .skfe-palette-tab { padding: 8px 2px; }
+  }

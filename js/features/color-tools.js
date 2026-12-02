@@ -1,4 +1,8 @@
 // js/features/color-tools.js
+// v8.1.9：所有颜色块统一走 SKFE 自带调色盘。
+// - 不再给颜色输入框插外置吸管 / 预设按钮，也不调用系统原生取色对话框。
+// - 全局委托拦截所有 input[type=color]（含主题面板与动态生成控件）。
+// - 调色盘 PC 端贴近颜色，手机端贴底；内部保留吸管与色库；只输出 #RRGGBB，不改透明度。
 window.SKFE = window.SKFE || {};
 SKFE.features = SKFE.features || {};
 
@@ -8,7 +12,6 @@ SKFE.features.colorTools = (function () {
   let D = null;
   function init(deps) { D = deps; }
 
-  /* v7.2.2：取词助手 —— 语言包里没有这个键就退回中文原文（和 app.js 的 tr2 同款） */
   function T(key, fallback) {
     if (typeof window.t !== 'function') return fallback;
     const v = window.t(key);
@@ -16,34 +19,52 @@ SKFE.features.colorTools = (function () {
   }
 
   const SWATCH_KEY = 'skfe_color_swatches_v1';
+  const PALETTE_FAV_KEY = 'skfe_palette_fav';
   const DEFAULT_SWATCHES = ['#111111', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#10b981', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899', '#64748b', '#f4f6f9'];
-  const swatchPopover = document.getElementById('swatchPopover');
-  const swatchGrid = document.getElementById('swatchGrid');
-  const btnCloseSwatches = document.getElementById('btnCloseSwatches');
-  const btnSaveSwatch = document.getElementById('btnSaveSwatch');
-  const colorPickHint = document.getElementById('colorPickHint');
-  const colorPickHintText = document.getElementById('colorPickHintText');
-  const btnCancelPick = document.getElementById('btnCancelPick');
+  const ORIGINAL_COLORS = ['#000000', '#FF0000', '#4F4F4F', '#FF6600', '#66CC00', '#CC0000', '#FFCC00', '#33CCFF', '#980098', '#CC6600'];
+  const VIVID_COLORS = ['#e74c3c', '#e67e22', '#f1c40f', '#2ecc71', '#1abc9c', '#3498db', '#9b59b6', '#e84393', '#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#5ac8fa', '#007aff', '#af52de', '#ff2d55'];
+  const SOFT_COLORS = ['#f8c9c0', '#fbd9b8', '#fbeeb8', '#c8e6c9', '#b2dfdb', '#bbdefb', '#e1bee7', '#f8bbd0', '#d7ccc8', '#bcaaa4', '#cfd8dc', '#c5cae9', '#b39d9d', '#e6ccd4', '#d4c5e0', '#f0d9e8'];
+  const GRAY_COLORS = ['#000000', '#222222', '#444444', '#666666', '#999999', '#cccccc', '#eeeeee', '#ffffff'];
 
   let savedSwatches = [];
-  let swatchTargetInput = null;
-  let swatchPopoverOpen = false;
-  let pickState = null;
-  let pickDown = false;
-  let colorToastEl = null;
+  let paletteEl = null;
+  let backdropEl = null;
+  let hintEl = null;
+  let svBox = null;
+  let hueBar = null;
+  let hexInput = null;
+  let previewEl = null;
+  let favGrid = null;
+  let originalGrid = null;
+  let vividGrid = null;
+  let softGrid = null;
+  let grayGrid = null;
+  let eyedropperBtn = null;
 
-  function loadSwatches() {
+  let targetInput = null;
+  let originalColor = null;
+  let draftColor = '#111111';
+  let hsv = { h: 0, s: 0, v: 7 };
+  let paletteOpen = false;
+  let eyedropperOn = false;
+  let pickState = null;
+  let colorToastEl = null;
+  let lastInterceptAt = 0;
+
+  function loadFavs() {
     try {
-      const raw = localStorage.getItem(SWATCH_KEY);
-      if (raw === null) { savedSwatches = DEFAULT_SWATCHES.slice(); persistSwatches(); return; }
-      const arr = JSON.parse(raw);
-      savedSwatches = Array.isArray(arr)
-        ? arr.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 60)
-        : [];
+      const old = JSON.parse(localStorage.getItem(SWATCH_KEY) || '[]');
+      const newer = JSON.parse(localStorage.getItem(PALETTE_FAV_KEY) || '[]');
+      const arr = Array.isArray(newer) && newer.length ? newer : old;
+      savedSwatches = arr.filter(c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 60);
     } catch (_) { savedSwatches = DEFAULT_SWATCHES.slice(); }
+    return savedSwatches;
   }
   function persistSwatches() {
-    try { localStorage.setItem(SWATCH_KEY, JSON.stringify(savedSwatches)); } catch (_) {}
+    try {
+      localStorage.setItem(SWATCH_KEY, JSON.stringify(savedSwatches));
+      localStorage.setItem(PALETTE_FAV_KEY, JSON.stringify(savedSwatches));
+    } catch (_) {}
   }
 
   function showColorToast(msg) {
@@ -62,79 +83,171 @@ SKFE.features.colorTools = (function () {
     }, 1400);
   }
 
-  function applyColorToInput(input, color) {
-    if (!input) return;
-    input.value = color;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+  function normalizeHex(v) {
+    v = String(v || '').trim();
+    if (!v) return null;
+    if (!v.startsWith('#')) v = '#' + v;
+    if (/^#[0-9a-fA-F]{3}$/.test(v)) v = '#' + v.slice(1).split('').map(c => c + c).join('');
+    return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : null;
+  }
+  function hexToRgb(hex) {
+    hex = hex.replace('#', '');
+    const n = parseInt(hex, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function rgbToHex(r, g, b) {
+    return '#' + [r, g, b].map(x => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('');
+  }
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d) {
+      if (mx === r) h = ((g - b) / d) % 6;
+      else if (mx === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    return { h, s: mx ? d / mx * 100 : 0, v: mx * 100 };
+  }
+  function hsvToRgb(h, s, v) {
+    s /= 100; v /= 100;
+    const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
   }
 
-  function renderSwatches() {
-    if (!swatchGrid) return;
-    swatchGrid.innerHTML = '';
-    if (!savedSwatches.length) {
-      const empty = document.createElement('div');
-      empty.className = 'sp-empty';
-      empty.textContent = '还没有保存的颜色';
-      swatchGrid.appendChild(empty);
-      return;
-    }
-    savedSwatches.forEach(color => {
-      const item = document.createElement('div');
-      item.className = 'sp-item';
-      item.style.background = color;
-      item.title = color;
-      item.setAttribute('role', 'button');
-      item.tabIndex = 0;
-      if (swatchTargetInput && swatchTargetInput.value.toLowerCase() === color.toLowerCase()) item.classList.add('active');
-      item.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation();
-        applyColorToInput(swatchTargetInput, color);
-        renderSwatches();
-      });
+  function applyColorToInput(input, color, emitChange) {
+    if (!input) return;
+    const hex = normalizeHex(color);
+    if (!hex) return;
+    input.value = hex;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (emitChange) input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function renderSwatches() { renderPaletteCells(); }
+
+  function makeCell(hex, fav) {
+    const cell = document.createElement('div');
+    cell.className = 'skfe-palette-cell' + (hex.toLowerCase() === draftColor.toLowerCase() ? ' active' : '');
+    cell.style.background = hex;
+    cell.dataset.hex = hex;
+    cell.title = hex;
+    if (fav) {
+      cell.classList.add('fav');
       const del = document.createElement('button');
       del.type = 'button';
-      del.className = 'sp-del';
+      del.className = 'skfe-palette-cell-del';
       del.textContent = '×';
       del.title = '删除该颜色';
-      del.setAttribute('aria-label', '删除该颜色');
-      del.addEventListener('click', (e) => {
+      del.addEventListener('click', e => {
         e.preventDefault(); e.stopPropagation();
-        savedSwatches = savedSwatches.filter(c => c.toLowerCase() !== color.toLowerCase());
+        savedSwatches = savedSwatches.filter(c => c.toLowerCase() !== hex.toLowerCase());
         persistSwatches();
-        renderSwatches();
+        renderPaletteCells();
       });
-      item.appendChild(del);
-      swatchGrid.appendChild(item);
+      cell.appendChild(del);
+    }
+    cell.addEventListener('click', e => {
+      if (fav && e.target && e.target.closest('.skfe-palette-cell-del')) return;
+      setColor(hex);
+    });
+    return cell;
+  }
+  function fillGrid(el, colors, fav) {
+    if (!el) return;
+    el.innerHTML = '';
+    colors.forEach(hex => el.appendChild(makeCell(hex, fav)));
+  }
+  function renderPaletteCells() {
+    fillGrid(favGrid, savedSwatches, true);
+    fillGrid(originalGrid, ORIGINAL_COLORS, false);
+    fillGrid(vividGrid, VIVID_COLORS, false);
+    fillGrid(softGrid, SOFT_COLORS, false);
+    fillGrid(grayGrid, GRAY_COLORS, false);
+  }
+
+  function syncUI() {
+    if (!paletteEl) return;
+    previewEl.style.background = draftColor;
+    hexInput.value = draftColor;
+    svBox.style.background = 'linear-gradient(to top,#000,transparent), linear-gradient(to right,#fff, hsl(' + hsv.h + ',100%,50%))';
+    const ring = paletteEl.querySelector('.skfe-palette-sv-ring');
+    ring.style.left = hsv.s + '%';
+    ring.style.top = (100 - hsv.v) + '%';
+    paletteEl.querySelector('.skfe-palette-hue-ring').style.left = (hsv.h / 360 * 100) + '%';
+    renderPaletteCells();
+  }
+  function setColor(hex) {
+    const safe = normalizeHex(hex);
+    if (!safe) return;
+    draftColor = safe;
+    const rgb = hexToRgb(safe);
+    hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+    syncUI();
+    if (targetInput) applyColorToInput(targetInput, draftColor, false);
+  }
+  function setHsv(h, s, v) {
+    hsv = { h: ((h % 360) + 360) % 360, s: Math.max(0, Math.min(100, s)), v: Math.max(0, Math.min(100, v)) };
+    const rgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+    setColor(rgbToHex(rgb.r, rgb.g, rgb.b));
+  }
+
+  function switchTab(tab) {
+    if (!paletteEl) return;
+    paletteEl.querySelectorAll('.skfe-palette-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    paletteEl.querySelector('[data-view="picker"]').hidden = tab !== 'picker';
+    paletteEl.querySelector('[data-view="preset"]').hidden = tab !== 'preset';
+    paletteEl.querySelector('[data-view="soft"]').hidden = tab !== 'soft';
+  }
+
+  function isMobilePalette() {
+    return window.innerWidth <= 640 || (navigator.maxTouchPoints > 0 && window.innerWidth <= 900);
+  }
+  function positionNear(anchor) {
+    if (!paletteEl) return;
+    if (isMobilePalette()) {
+      paletteEl.style.left = '';
+      paletteEl.style.top = '';
+      return;
+    }
+    const r = anchor.getBoundingClientRect();
+    const pw = paletteEl.offsetWidth || 420;
+    const ph = paletteEl.offsetHeight || 520;
+    let left = r.left;
+    let top = r.bottom + 8;
+    if (left + pw > window.innerWidth - 12) left = window.innerWidth - pw - 12;
+    if (top + ph > window.innerHeight - 12) top = Math.max(12, r.top - ph - 8);
+    paletteEl.style.left = Math.max(12, left) + 'px';
+    paletteEl.style.top = Math.max(12, top) + 'px';
+  }
+
+  function bindDrag(el, pick) {
+    if (!el) return;
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      el.setPointerCapture(e.pointerId);
+      pick(e);
+      const move = ev => pick(ev);
+      const up = () => el.removeEventListener('pointermove', move);
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up, { once: true });
+      el.addEventListener('pointercancel', up, { once: true });
     });
   }
 
-  function openSwatches(input, anchor) {
-    swatchTargetInput = input;
-    swatchPopoverOpen = true;
-    renderSwatches();
-    swatchPopover.style.display = 'block';
-    const r = anchor.getBoundingClientRect();
-    const pw = swatchPopover.offsetWidth || 236;
-    const ph = swatchPopover.offsetHeight || 220;
-    let left = r.right - pw;
-    let top = r.bottom + 8;
-    if (left < 8) left = 8;
-    if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
-    if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 8);
-    swatchPopover.style.left = Math.max(8, left) + 'px';
-    swatchPopover.style.top = Math.max(8, top) + 'px';
-  }
-
-  function closeSwatches() {
-    swatchPopoverOpen = false;
-    swatchTargetInput = null;
-    if (swatchPopover) swatchPopover.style.display = 'none';
-  }
-
   function sampleCanvasColor(clientX, clientY) {
+    if (!D || !D.getCanvas || !D.getCtx) return null;
     const canvas = D.getCanvas();
     const ctx = D.getCtx();
+    if (!canvas || !ctx) return null;
     const r = canvas.getBoundingClientRect();
     const sx = canvas.width / Math.max(1, r.width);
     const sy = canvas.height / Math.max(1, r.height);
@@ -143,158 +256,242 @@ SKFE.features.colorTools = (function () {
     if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) return null;
     try {
       const d = ctx.getImageData(px, py, 1, 1).data;
-      if (d[3] < 8) return D.getPageBgColor();
-      return SKFE.core.colorUtils.rgbToHex(d[0], d[1], d[2]);
+      if (d[3] < 8) return D.getPageBgColor ? D.getPageBgColor() : '#ffffff';
+      return rgbToHex(d[0], d[1], d[2]);
     } catch (_) { return null; }
   }
 
-  function onPickPointerDown(e) {
-    if (!pickState) return;
-    e.preventDefault(); e.stopPropagation();
-    pickDown = true;
-    const c = sampleCanvasColor(e.clientX, e.clientY);
-    if (c) { pickState.input.value = c; pickState.input.dispatchEvent(new Event('input', { bubbles: true })); }
-  }
-  function onPickPointerMove(e) {
-    if (!pickState || !pickDown) return;
-    e.preventDefault(); e.stopPropagation();
-    const c = sampleCanvasColor(e.clientX, e.clientY);
-    if (c) { pickState.input.value = c; pickState.input.dispatchEvent(new Event('input', { bubbles: true })); }
-  }
-  function onPickPointerUp(e) {
-    if (!pickState) return;
-    const wasDown = pickDown;
-    pickDown = false;
-    if (wasDown) {
-      const color = pickState.input.value;
-      pickState.input.dispatchEvent(new Event('change', { bubbles: true }));
-      showColorToast('已取色 ' + color);
+  function sampleElementColor(target) {
+    let el = target;
+    while (el && el !== document.documentElement) {
+      const bg = getComputedStyle(el).backgroundColor || '';
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (m && (!m[4] || parseFloat(m[4]) > 0.05)) return rgbToHex(Number(m[1]), Number(m[2]), Number(m[3]));
+      el = el.parentElement;
     }
-    stopColorPick();
+    return D && D.getPageBgColor ? normalizeHex(D.getPageBgColor()) : '#ffffff';
   }
-
+  function pickColorAt(e) {
+    return sampleCanvasColor(e.clientX, e.clientY) || sampleElementColor(e.target);
+  }
   function stopColorPick() {
     if (!pickState) return;
-    if (pickState.btn) pickState.btn.classList.remove('active');
-    pickState = null;
-    pickDown = false;
-    document.body.classList.remove('color-picking');
-    if (colorPickHint) colorPickHint.style.display = 'none';
-    const canvas = D.getCanvas();
-    canvas.removeEventListener('pointerdown', onPickPointerDown, true);
-    canvas.removeEventListener('pointermove', onPickPointerMove, true);
+    document.removeEventListener('pointerdown', onPickPointerDown, true);
+    document.removeEventListener('pointermove', onPickPointerMove, true);
     window.removeEventListener('pointerup', onPickPointerUp, true);
     window.removeEventListener('pointercancel', onPickPointerUp, true);
+    pickState = null;
   }
-
-  function startColorPick(input, btn) {
-    if (!input) return;
-    if (pickState) stopColorPick();
-    closeSwatches();
-    pickState = { input, btn, original: input.value };
-    pickDown = false;
-    document.body.classList.add('color-picking');
-    if (colorPickHintText) colorPickHintText.textContent = '点击画布任意位置取色';
-    if (colorPickHint) colorPickHint.style.display = 'flex';
-    if (btn) btn.classList.add('active');
-    const canvas = D.getCanvas();
-    canvas.addEventListener('pointerdown', onPickPointerDown, true);
-    canvas.addEventListener('pointermove', onPickPointerMove, true);
-    window.addEventListener('pointerup', onPickPointerUp, true);
-    window.addEventListener('pointercancel', onPickPointerUp, true);
-  }
-
-  function cancelColorPick() {
+  function onPickPointerDown(e) {
     if (!pickState) return;
-    const inp = pickState.input;
-    const orig = pickState.original;
+    if (paletteEl && paletteEl.contains(e.target)) return;
+    e.preventDefault(); e.stopPropagation();
+    pickState.down = true;
+    const c = pickColorAt(e);
+    if (c) setColor(c);
+  }
+  function onPickPointerMove(e) {
+    if (!pickState || !pickState.down) return;
+    if (paletteEl && paletteEl.contains(e.target)) return;
+    e.preventDefault(); e.stopPropagation();
+    const c = pickColorAt(e);
+    if (c) setColor(c);
+  }
+  function onPickPointerUp() {
+    if (!pickState) return;
+    const wasDown = pickState.down;
     stopColorPick();
-    if (inp && orig != null) {
-      inp.value = orig;
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    setEyedropper(false);
+    if (wasDown) showColorToast('已取色 ' + draftColor);
+  }
+  function setEyedropper(on) {
+    eyedropperOn = !!on;
+    if (eyedropperBtn) eyedropperBtn.classList.toggle('active', eyedropperOn);
+    if (hintEl) hintEl.style.display = eyedropperOn ? 'block' : 'none';
+    if (eyedropperOn) {
+      pickState = { down: false };
+      document.addEventListener('pointerdown', onPickPointerDown, true);
+      document.addEventListener('pointermove', onPickPointerMove, true);
+      window.addEventListener('pointerup', onPickPointerUp, true);
+      window.addEventListener('pointercancel', onPickPointerUp, true);
+    } else {
+      stopColorPick();
     }
+  }
+  function startColorPick(input, btn) {
+    openSwatches(input, btn || input);
+    setEyedropper(true);
+  }
+  function cancelColorPick() {
+    setEyedropper(false);
+    closeSwatches(false);
+  }
+
+  function openSwatches(input, anchor) {
+    if (!input || input.disabled || !paletteEl) return;
+    targetInput = input;
+    originalColor = normalizeHex(input.value) || '#111111';
+    paletteOpen = true;
+    setEyedropper(false);
+    setColor(originalColor);
+    switchTab('picker');
+    paletteEl.classList.add('open');
+    if (backdropEl) backdropEl.classList.add('open');
+    requestAnimationFrame(() => positionNear(anchor || input));
+  }
+  function closeSwatches(commit) {
+    if (!paletteOpen) return;
+    if (commit && targetInput) {
+      applyColorToInput(targetInput, draftColor, true);
+    } else if (targetInput && originalColor && normalizeHex(targetInput.value) !== originalColor) {
+      applyColorToInput(targetInput, originalColor, false);
+    }
+    setEyedropper(false);
+    paletteOpen = false;
+    targetInput = null;
+    originalColor = null;
+    if (paletteEl) paletteEl.classList.remove('open');
+    if (backdropEl) backdropEl.classList.remove('open');
+  }
+
+  function buildPalette() {
+    if (paletteEl) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'skfe-palette-backdrop';
+    wrap.innerHTML = '<div class="skfe-palette-float" role="dialog" aria-modal="false" aria-label="SKFE 调色盘">' +
+      '<div class="skfe-palette-top">' +
+        '<button type="button" class="skfe-palette-tab active" data-tab="picker">调色盘</button>' +
+        '<button type="button" class="skfe-palette-tab" data-tab="preset">预设</button>' +
+        '<button type="button" class="skfe-palette-tab" data-tab="soft">柔和</button>' +
+        '<button type="button" class="skfe-palette-close" aria-label="取消并关闭调色盘">×</button>' +
+      '</div>' +
+      '<div class="skfe-palette-body">' +
+        '<div data-view="picker">' +
+          '<div class="skfe-palette-sv"><span class="skfe-palette-sv-ring"></span></div>' +
+          '<div class="skfe-palette-hue"><span class="skfe-palette-hue-ring"></span></div>' +
+          '<div class="skfe-palette-row">' +
+            '<span class="skfe-palette-preview"></span>' +
+            '<input class="skfe-palette-hex" type="text" maxlength="7" spellcheck="false" aria-label="颜色十六进制值">' +
+            '<button type="button" class="skfe-palette-add" title="加入预设">＋</button>' +
+            '<button type="button" class="skfe-palette-eyedropper" title="画面吸色" aria-label="画面吸色"><svg viewBox="0 0 24 24"><path d="m14 4 6 6-8 8H6v-6z"/><path d="m12 6 6 6"/></svg></button>' +
+            '<button type="button" class="skfe-palette-confirm">确定</button>' +
+          '</div>' +
+        '</div>' +
+        '<div data-view="preset" hidden>' +
+          '<div class="skfe-palette-label">我的预设</div><div class="skfe-palette-grid" data-grid="fav"></div>' +
+          '<div class="skfe-palette-label">原作颜色</div><div class="skfe-palette-grid" data-grid="original"></div>' +
+          '<div class="skfe-palette-label">高饱和主体</div><div class="skfe-palette-grid" data-grid="vivid"></div>' +
+        '</div>' +
+        '<div data-view="soft" hidden>' +
+          '<div class="skfe-palette-label">柔和</div><div class="skfe-palette-grid" data-grid="soft"></div>' +
+          '<div class="skfe-palette-label">黑白</div><div class="skfe-palette-grid" data-grid="gray"></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    document.body.appendChild(wrap);
+    backdropEl = wrap;
+    paletteEl = wrap.querySelector('.skfe-palette-float');
+    hintEl = document.createElement('div');
+    hintEl.className = 'skfe-palette-hint';
+    hintEl.textContent = T('colorPick.hint', '点击画布任意位置取色');
+    document.body.appendChild(hintEl);
+
+    svBox = paletteEl.querySelector('.skfe-palette-sv');
+    hueBar = paletteEl.querySelector('.skfe-palette-hue');
+    hexInput = paletteEl.querySelector('.skfe-palette-hex');
+    previewEl = paletteEl.querySelector('.skfe-palette-preview');
+    favGrid = paletteEl.querySelector('[data-grid="fav"]');
+    originalGrid = paletteEl.querySelector('[data-grid="original"]');
+    vividGrid = paletteEl.querySelector('[data-grid="vivid"]');
+    softGrid = paletteEl.querySelector('[data-grid="soft"]');
+    grayGrid = paletteEl.querySelector('[data-grid="gray"]');
+    eyedropperBtn = paletteEl.querySelector('.skfe-palette-eyedropper');
+
+    paletteEl.querySelectorAll('.skfe-palette-tab').forEach(b => {
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); switchTab(b.dataset.tab); });
+    });
+    paletteEl.querySelector('.skfe-palette-close').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeSwatches(false); });
+    paletteEl.querySelector('.skfe-palette-confirm').addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeSwatches(true); });
+    paletteEl.querySelector('.skfe-palette-add').addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!savedSwatches.includes(draftColor)) {
+        savedSwatches.unshift(draftColor);
+        savedSwatches = savedSwatches.slice(0, 60);
+        persistSwatches();
+        renderPaletteCells();
+      }
+    });
+    eyedropperBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setEyedropper(!eyedropperOn); });
+    hexInput.addEventListener('change', e => {
+      const v = normalizeHex(e.target.value);
+      if (v) setColor(v); else e.target.value = draftColor;
+    });
+    bindDrag(svBox, e => {
+      const rect = svBox.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      setHsv(hsv.h, x * 100, (1 - y) * 100);
+    });
+    bindDrag(hueBar, e => {
+      const rect = hueBar.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      setHsv(x * 360, hsv.s, hsv.v);
+    });
   }
 
   function enhanceColorInputs() {
     document.querySelectorAll('input[type="color"]').forEach(inp => {
-      if (inp.dataset.colorEnhanced) return;
-      if (inp.closest('.tool-panel[data-tool="theme"]')) return;
-      inp.dataset.colorEnhanced = '1';
-      const wrap = document.createElement('span');
-      wrap.className = 'color-enhance';
-      inp.parentNode.insertBefore(wrap, inp);
-      wrap.appendChild(inp);
+      if (inp.dataset.skfeColorPalette) return;
+      inp.dataset.skfeColorPalette = '1';
+      inp.classList.add('skfe-color-input');
+      /* 不再插入外置工具按钮；全局委托会在 pointerdown / keydown 时接管。 */
+    });
+  }
 
-      const eye = document.createElement('button');
-      eye.type = 'button';
-      eye.className = 'color-tool-btn eyedropper';
-      eye.innerHTML = (typeof SKFEIcon === 'function') ? SKFEIcon('water') : '💧';
-      eye.title = T('color.eyedropper', '画面吸色');
-      eye.setAttribute('aria-label', T('color.eyedropper', '画面吸色'));
-      eye.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); startColorPick(inp, eye); });
+  function boot() {
+    loadFavs();
+    buildPalette();
+    enhanceColorInputs();
 
-      const pal = document.createElement('button');
-      pal.type = 'button';
-      pal.className = 'color-tool-btn palette';
-      pal.innerHTML = '<span class="dot"></span>';
-      pal.title = T('color.palette', '预设颜色');
-      pal.setAttribute('aria-label', T('color.palette', '预设颜色'));
-      pal.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation();
-        if (swatchPopoverOpen && swatchTargetInput === inp) closeSwatches();
-        else openSwatches(inp, pal);
-      });
-
-      wrap.appendChild(eye);
-      wrap.appendChild(pal);
+    const intercept = e => {
+      const inp = e.target && e.target.closest ? e.target.closest('input[type="color"]') : null;
+      if (!inp || inp.disabled) return;
+      const now = Date.now();
+      if (now - lastInterceptAt < 120) return;
+      lastInterceptAt = now;
+      e.preventDefault();
+      e.stopPropagation();
+      openSwatches(inp, inp);
+    };
+    document.addEventListener('pointerdown', intercept, true);
+    document.addEventListener('click', intercept, true);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const inp = e.target && e.target.closest ? e.target.closest('input[type="color"]') : null;
+      if (!inp || inp.disabled) return;
+      e.preventDefault(); e.stopPropagation();
+      openSwatches(inp, inp);
+    }, true);
+    document.addEventListener('pointerdown', () => enhanceColorInputs(), true);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !eyedropperOn) return;
+      e.preventDefault(); e.stopPropagation();
+      setEyedropper(false);
+    }, true);
+    window.addEventListener('resize', () => {
+      if (paletteOpen && targetInput) positionNear(targetInput);
     });
   }
 
   function updateColorToolLabels() {
-    document.querySelectorAll('.color-tool-btn.eyedropper').forEach(b => { b.title = T('color.eyedropper', '画面吸色'); b.setAttribute('aria-label', b.title); });
-    document.querySelectorAll('.color-tool-btn.palette').forEach(b => { b.title = T('color.palette', '预设颜色'); b.setAttribute('aria-label', b.title); });
-    if (swatchPopoverOpen) renderSwatches();
-  }
-
-  /** 启动：绑定所有色板/吸色相关的按钮与全局监听（与原 app.js 中模块级绑定的时机一致） */
-  function boot() {
-    if (btnCloseSwatches) btnCloseSwatches.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); closeSwatches(); });
-    if (btnSaveSwatch) btnSaveSwatch.addEventListener('click', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      if (!swatchTargetInput) return;
-      const color = swatchTargetInput.value;
-      if (!savedSwatches.some(c => c.toLowerCase() === color.toLowerCase())) {
-        savedSwatches.unshift(color);
-        savedSwatches = savedSwatches.slice(0, 60);
-        persistSwatches();
-      }
-      renderSwatches();
-      showColorToast('已取色 ' + color);
-    });
-    if (btnCancelPick) {
-      const doCancelPick = (e) => { e.preventDefault(); e.stopPropagation(); cancelColorPick(); };
-      btnCancelPick.addEventListener('pointerdown', doCancelPick);
-      btnCancelPick.addEventListener('click', doCancelPick);
-    }
-
-    document.addEventListener('pointerdown', (e) => {
-      if (!swatchPopoverOpen) return;
-      if (swatchPopover && swatchPopover.contains(e.target)) return;
-      if (e.target.closest && e.target.closest('.color-tool-btn.palette')) return;
-      closeSwatches();
-    }, true);
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
-      if (pickState) { cancelColorPick(); return; }
-      if (swatchPopoverOpen) closeSwatches();
-    }, true);
+    if (hintEl) hintEl.textContent = T('colorPick.hint', '点击画布任意位置取色');
   }
 
   return {
     init,
     boot,
-    loadSwatches,
+    loadFavs,
+    loadSwatches: loadFavs,
     persistSwatches,
     showColorToast,
     applyColorToInput,

@@ -50,12 +50,17 @@
   var lastStageH = 0;
   var rafId = 0;
   var lastSignature = '';
+  /* R57/R58：视角准心覆盖层与摄像机视角灵敏度。 */
+  var reticleCanvas = null;
+  var reticleCtx = null;
+  var cameraReticleOn = false;
+  var cameraSensitivity = 1;
   /* 阶段 5：火柴人关节手柄覆盖层与拖拽状态。只显示当前选中火柴人，摄像机视角让位给相机手势。 */
   var jointOverlay = null;
   var jointCtx = null;
   var jointHandles = [];
   var jointDrag = null;
-  /* 阶段 5：Blender 风格 3D 变换手柄，命中优先级高于关节手柄与视角手势。 */
+  /* 阶段 5：3D 变换手柄，命中优先级高于关节手柄与视角手势。 */
   var gizmoGroup = null;
   var gizmoMode = 'translate';
   var gizmoDrag = null;
@@ -83,6 +88,8 @@
   var isMobile = false;
   var maxTexture = 3072;
   var textureScale = 3;
+  /* R18：高清预览只提高编辑器观察画质，不改变工程数据与导出参数。 */
+  var hdPreview = false;
   /* 调参时对象签名会频繁变化：复用同一张离屏 canvas / CanvasTexture / Material，
      避免每帧新建 WebGL 纹理并重新上传造成 3D 画面闪烁。 */
   var textureCache = new Map();
@@ -92,6 +99,12 @@
      默认 400 只是没有火柴人 / 没有地面参考线时的兜底值；通常会自动取当前帧脚底。 */
   var DEFAULT_GROUND_Y = 400;
   var groundY = DEFAULT_GROUND_Y;
+  /* R14：高级设置里的地面自定义颜色，关闭时继续跟随主题色。 */
+  var groundColorCustom = false;
+  var groundColorValue = null;
+  /* R16：整片地面填充用一张重复贴图 + 一个平面完成，不为每个格子建网格。 */
+  var groundFill = null;
+  var groundFillTexture = null;
   /* 地面只在第一次生成 3D 场景时按当前帧脚底定位；之后元件上下移动不再重新吸附。 */
   var groundInitialized = false;
 
@@ -471,6 +484,17 @@
     document.body.appendChild(jointOverlay);
     jointCtx = jointOverlay.getContext('2d');
 
+    /* R57：视角准心层，独立于关节手柄层；指针事件仍由 WebGL canvas 接管。 */
+    reticleCanvas = document.createElement('canvas');
+    reticleCanvas.id = 'space3dReticleOverlay';
+    reticleCanvas.style.display = 'none';
+    reticleCanvas.style.pointerEvents = 'none';
+    reticleCanvas.style.position = 'fixed';
+    reticleCanvas.style.zIndex = '6';
+    reticleCanvas.style.touchAction = 'none';
+    document.body.appendChild(reticleCanvas);
+    reticleCtx = reticleCanvas.getContext('2d');
+
     /* 摄像机取景框遮罩：2D canvas 覆盖在 WebGL 之上，只画取景框外的主题色 50% 区域；
        不参与指针事件，也不进导出 canvas。 */
     cameraMaskCanvas = document.createElement('canvas');
@@ -707,6 +731,28 @@
       width: w,
       height: h
     };
+  }
+
+  /* R18：高清预览同时提高 renderer 像素比与 2D 元件纹理栅格密度。
+     纹理 key 带 textureScale / maxTexture，切换后下一帧会自动重建，无需改工程数据。 */
+  function applyRenderQuality(force) {
+    if (!renderer) return;
+    var nextScale = hdPreview ? (isMobile ? 4 : 6) : (isMobile ? 2 : 3);
+    var nextMax = hdPreview ? (isMobile ? 3072 : 6144) : (isMobile ? 1536 : 3072);
+    var nextDprCap = hdPreview ? (isMobile ? 2.5 : 3) : (isMobile ? 1.5 : 2);
+    var changed = force || nextScale !== textureScale || nextMax !== maxTexture;
+    textureScale = nextScale;
+    maxTexture = nextMax;
+    var dpr = window.devicePixelRatio || 1;
+    /* 高清预览即使设备 DPR=1 也主动超采样，否则桌面 1x 屏看不到清晰度提升。 */
+    var targetDpr = hdPreview ? Math.max(isMobile ? 2 : 1.5, Math.min(dpr, nextDprCap)) : Math.min(dpr, nextDprCap);
+    renderer.setPixelRatio(targetDpr);
+    if (changed) {
+      lastStageW = 0;
+      lastStageH = 0;
+      resize();
+      if (enabled) renderFrame();
+    }
   }
 
   function resize() {
@@ -1559,6 +1605,7 @@
     }
     renderer.render(scene, activeCamera);
     drawJointOverlay();
+    drawReticle();
   }
 
   function loop() {
@@ -1583,7 +1630,11 @@
     canvas.style.display = enabled ? 'block' : 'none';
     canvas.style.pointerEvents = enabled ? 'auto' : 'none';
     if (jointOverlay) jointOverlay.style.display = 'none';
-    if (!enabled) { jointHandles = []; jointDrag = null; gizmoDrag = null; pendingSelect = null; if (gizmoGroup) gizmoGroup.visible = false; }
+    if (reticleCanvas) reticleCanvas.style.display = 'none';
+    if (!enabled) {
+      jointHandles = []; jointDrag = null; gizmoDrag = null; pendingSelect = null;
+      if (gizmoGroup) gizmoGroup.visible = false;
+    }
 
     if (enabled) {
       /* 每次重新进入 3D 都视为一次新的场景生成：重新取一次当前帧脚底，随后固定。 */
@@ -1671,8 +1722,40 @@
     var state = dataApi.getProjectState();
     state.camera3d = cam;
     dataApi.setProjectState(state);
+    return true;
+  }
+
+  /* 完整提交：滑条 / 数字框 / 指针松手时用，同步 UI、轨道与画面。 */
+  function writeCameraData(cam) {
+    if (!putCameraIntoState(cam)) return;
     applyExportCameraLive();
     if (deps && deps.requestSyncUI) deps.requestSyncUI();
+  }
+
+  /* R55：拖拽过程中的轻量写入。只更新数据槽，画面交给 RAF 的 renderFrame 直接读
+     state.camera3d 刷新；不做逐帧轨道克隆、不做全量 syncUI、不做同步 renderFrame。
+     这三件事正是旧版每次 pointermove 都卡顿的根因。 */
+  function writeCameraDataLive(cam) {
+    putCameraIntoState(cam);
+  }
+
+  /* 拖拽 / 滚轮结束后统一提交一次：恢复全量 UI 与轨道同步并立即落盘。 */
+  var cameraGestureCommitTimer = 0;
+  function commitCameraGesture() {
+    if (cameraGestureCommitTimer) {
+      clearTimeout(cameraGestureCommitTimer);
+      cameraGestureCommitTimer = 0;
+    }
+    applyExportCameraLive();
+    if (deps && deps.requestSyncUI) deps.requestSyncUI();
+    if (deps && deps.requestAutoArchiveNow) deps.requestAutoArchiveNow();
+  }
+  function scheduleCameraGestureCommit(delay) {
+    if (cameraGestureCommitTimer) clearTimeout(cameraGestureCommitTimer);
+    cameraGestureCommitTimer = setTimeout(function () {
+      cameraGestureCommitTimer = 0;
+      commitCameraGesture();
+    }, delay == null ? 140 : delay);
   }
 
   function cameraBasis(rotation) {
@@ -1815,25 +1898,35 @@
   function syncGizmo() {
     if (!gizmoGroup) return;
     var sel = (deps && deps.AppState) ? deps.AppState.selected : null;
-    var show = !!(enabled && gizmoMode !== 'off' && !exportViewport && sel && !sel.locked &&
-      !(deps.getIsPlaying && deps.getIsPlaying()) &&
-      !['camera', 'audioClip', 'video'].includes(sel.type));
+    /* v8.1.8：摄像机参数面板打开时，手柄锚到 3D 摄像机标记并写 camera3d。 */
+    var camTarget = !!(deps && deps.isCameraGizmoTarget && deps.isCameraGizmoTarget());
+    var objectOK = !!(sel && !sel.locked && !['camera', 'audioClip', 'video'].includes(sel.type));
+    var show = !!(enabled && gizmoMode !== 'off' && !exportViewport &&
+      !(deps.getIsPlaying && deps.getIsPlaying()) && (camTarget || objectOK));
     if (!show) {
       gizmoGroup.visible = false;
       return;
     }
-    var mesh = findObjectMesh(sel.id);
-    if (!mesh) {
-      gizmoGroup.visible = false;
-      return;
-    }
     var pos = new THREE_LIB.Vector3();
-    mesh.getWorldPosition(pos);
+    if (camTarget) {
+      if (!cameraMarker) {
+        gizmoGroup.visible = false;
+        return;
+      }
+      cameraMarker.getWorldPosition(pos);
+    } else {
+      var mesh = findObjectMesh(sel.id);
+      if (!mesh) {
+        gizmoGroup.visible = false;
+        return;
+      }
+      mesh.getWorldPosition(pos);
+    }
     var dist = activeCamera.position ? activeCamera.position.distanceTo(pos) : orbit.distance;
     var size = clamp(dist * 0.11, 45, 260);
     gizmoSize = size;
 
-    /* Blender 风格手柄偏在元件右侧，不压住元件自身。
+    /* 变换手柄偏在元件右侧，不压住元件自身。
        右方向取当前观察 / 摄像机视角的屏幕右轴，随视角一起转。 */
     activeCamera.updateMatrixWorld(true);
     var right = new THREE_LIB.Vector3().setFromMatrixColumn(activeCamera.matrix, 0);
@@ -2030,8 +2123,11 @@
   }
 
   function beginGizmoDrag(hit, pointerId) {
-    if (!deps || !deps.getObject3DTransform || !deps.setObject3DTransform) return false;
-    var start = deps.getObject3DTransform();
+    if (!deps) return false;
+    var camTarget = !!(deps.isCameraGizmoTarget && deps.isCameraGizmoTarget());
+    var start = camTarget
+      ? (deps.getCameraGizmoTransform && deps.getCameraGizmoTransform())
+      : (deps.getObject3DTransform && deps.getObject3DTransform());
     if (!start) return false;
     var cfg = GIZMO_AXES[hit.axis];
     if (!cfg) return false;
@@ -2077,7 +2173,9 @@
   }
 
   function updateGizmoDrag(e) {
-    if (!gizmoDrag || !deps || !deps.setObject3DTransform) return;
+    if (!gizmoDrag || !deps) return;
+    var apply = gizmoDrag.cameraTarget ? deps.setCameraGizmoTransform : deps.setObject3DTransform;
+    if (!apply) return;
     var ray = pointerRay(e.clientX, e.clientY);
     var cur = intersectPlane(ray, gizmoDrag.plane);
     if (!cur) return;
@@ -2166,13 +2264,77 @@
     });
   }
 
-  function hitJointHandle(clientX, clientY) {
+  /* R57：视角准心。自由视角画在 orbit.target（画面绕它旋转），
+     摄像机视角画在取景框中心（相机原位旋转，画面绕取景框中心转）。
+     两条十字引导线 + 中心空心圈，主题色，半透明以免遮挡画面。 */
+  function drawReticle() {
+    if (!reticleCanvas || !reticleCtx) return;
+    /* v8.1.8：摄像机视角本身已有取景框作为旋转中心提示，不再叠加准心；自由视角保留。 */
+    var show = !!(enabled && cameraReticleOn && !cameraViewActive && !exportViewport);
+    reticleCanvas.hidden = !show;
+    reticleCanvas.style.display = show ? 'block' : 'none';
+    if (!show) return;
+
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var needW = Math.max(1, Math.round(vw * dpr));
+    var needH = Math.max(1, Math.round(vh * dpr));
+    if (reticleCanvas.width !== needW) reticleCanvas.width = needW;
+    if (reticleCanvas.height !== needH) reticleCanvas.height = needH;
+    reticleCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    reticleCtx.clearRect(0, 0, vw, vh);
+
+    var cx;
+    var cy;
+    if (cameraViewActive) {
+      var r = getCameraViewportRect();
+      cx = r.left + r.width / 2;
+      cy = r.top + r.height / 2;
+    } else {
+      var p = new THREE_LIB.Vector3(orbit.target.x, orbit.target.y, orbit.target.z).project(activeCamera);
+      var stage = getStageRect();
+      cx = stage.left + (p.x + 1) * 0.5 * stage.width;
+      cy = stage.top + (1 - p.y) * 0.5 * stage.height;
+    }
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+
+    var color = theme.primary || '#ed9e94';
+    var R = 15;
+    var gap = 6;
+    var arm = 14;
+    reticleCtx.save();
+    reticleCtx.globalAlpha = 0.85;
+    reticleCtx.strokeStyle = color;
+    reticleCtx.lineWidth = 1.5;
+    /* 中心空心圈 */
+    reticleCtx.beginPath();
+    reticleCtx.arc(cx, cy, R, 0, Math.PI * 2);
+    reticleCtx.stroke();
+    /* 中心点 */
+    reticleCtx.beginPath();
+    reticleCtx.arc(cx, cy, 2, 0, Math.PI * 2);
+    reticleCtx.fillStyle = color;
+    reticleCtx.fill();
+    /* 四向十字引导线（带间隙） */
+    reticleCtx.beginPath();
+    reticleCtx.moveTo(cx - R - gap - arm, cy); reticleCtx.lineTo(cx - R - gap, cy);
+    reticleCtx.moveTo(cx + R + gap, cy); reticleCtx.lineTo(cx + R + gap + arm, cy);
+    reticleCtx.moveTo(cx, cy - R - gap - arm); reticleCtx.lineTo(cx, cy - R - gap);
+    reticleCtx.moveTo(cx, cy + R + gap); reticleCtx.lineTo(cx, cy + R + gap + arm);
+    reticleCtx.stroke();
+    reticleCtx.restore();
+  }
+
+  function hitJointHandle(clientX, clientY, minTol) {
     var best = null;
     var bestD = Infinity;
     for (var i = 0; i < jointHandles.length; i++) {
       var h = jointHandles[i];
       var d = Math.hypot(clientX - h.x, clientY - h.y);
-      var limit = h.hitRadius || (isMobile ? 18 : 12);
+      /* 容差按「事件类型」而不是设备类型：触屏笔/鼠标仍保持精细命中，
+         手指点击固定给到 20px，避免小节点在移动端点不中。 */
+      var limit = Math.max(h.hitRadius || (isMobile ? 18 : 12), Number(minTol) || 0);
       if (d < limit && d < bestD) { bestD = d; best = h; }
     }
     return best;
@@ -2302,11 +2464,11 @@
       var camOrbit = readCameraData();
       if (!camOrbit) return;
       camOrbit.rotation = camOrbit.rotation || { x: 0, y: 0, z: 0 };
-      /* 与自由观察的左键拖拽保持同向同速：0.006 rad/px ≈ 0.34°/px。 */
-      /* 摄像机视角拖拽不再把角度夹在 ±180°，超过后继续按真实累计值旋转。 */
-      camOrbit.rotation.y = (finite(gesture.cam.rotation && gesture.cam.rotation.y) || 0) - (e.clientX - gesture.x) * 0.34;
-      camOrbit.rotation.x = (finite(gesture.cam.rotation && gesture.cam.rotation.x) || 0) - (e.clientY - gesture.y) * 0.34;
-      writeCameraData(camOrbit);
+      /* R55：灵敏度向自由观察视角看齐并略快一点（0.5°/px），拖动跟手不拖沓。
+         摄像机视角拖拽不夹 ±180°，超过后继续按真实累计值旋转。 */
+      camOrbit.rotation.y = (finite(gesture.cam.rotation && gesture.cam.rotation.y) || 0) - (e.clientX - gesture.x) * 0.5 * cameraSensitivity;
+      camOrbit.rotation.x = (finite(gesture.cam.rotation && gesture.cam.rotation.x) || 0) - (e.clientY - gesture.y) * 0.5 * cameraSensitivity;
+      writeCameraDataLive(camOrbit);
       return;
     }
 
@@ -2323,7 +2485,7 @@
         y: (finite(basePan.y) || 0) - basisPan.right.y * dxCam * panScaleCam + basisPan.up.y * dyCam * panScaleCam,
         z: (finite(basePan.z) == null ? -1200 : finite(basePan.z)) - basisPan.right.z * dxCam * panScaleCam + basisPan.up.z * dyCam * panScaleCam
       };
-      writeCameraData(camPan);
+      writeCameraDataLive(camPan);
       return;
     }
 
@@ -2336,14 +2498,14 @@
       var midNow = midpointOfPointers();
       var dxPinch = midNow.x - pinchStart.mid.x;
       var dyPinch = midNow.y - pinchStart.mid.y;
-      var dolly = (pinchStart.dist - nowDist) * pinchScale * 2;
+      var dolly = (pinchStart.dist - nowDist) * pinchScale * 3;
       var basePinch = pinchStart.cam.position || { x: 0, y: 0, z: -1200 };
       camPinch.position = {
         x: (finite(basePinch.x) || 0) - basisPinch.right.x * dxPinch * pinchScale + basisPinch.up.x * dyPinch * pinchScale + basisPinch.forward.x * dolly,
         y: (finite(basePinch.y) || 0) - basisPinch.right.y * dxPinch * pinchScale + basisPinch.up.y * dyPinch * pinchScale + basisPinch.forward.y * dolly,
         z: (finite(basePinch.z) == null ? -1200 : finite(basePinch.z)) - basisPinch.right.z * dxPinch * pinchScale + basisPinch.up.z * dyPinch * pinchScale + basisPinch.forward.z * dolly
       };
-      writeCameraData(camPinch);
+      writeCameraDataLive(camPinch);
       return;
     }
 
@@ -2392,6 +2554,7 @@
     }
     if (jointDrag && e.pointerId === jointDrag.pointerId) {
       jointDrag = null;
+      glowNeedRefresh = true;
       if (deps && deps.endFigureJointDrag) deps.endFigureJointDrag();
       if (canvas) canvas.style.cursor = '';
     }
@@ -2400,8 +2563,13 @@
       pendingSelect = null;
       if (!pick.moved && pick.obj && deps && deps.select) deps.select(pick.obj);
     }
+    /* R55：摄像机手势松开后统一提交一次全量 UI / 轨道同步与落盘；
+       拖拽过程中只走 writeCameraDataLive，避免每次 pointermove 逐帧克隆。 */
+    var wasCameraGesture = !!(cameraViewActive && gesture &&
+      (gesture.type === 'cameraOrbit' || gesture.type === 'cameraPan' || gesture.type === 'cameraPinch'));
     pointers.delete(e.pointerId);
     if (pointers.size === 0) {
+      if (wasCameraGesture) commitCameraGesture();
       gesture = null;
       pinchStart = null;
       if (canvas) canvas.style.cursor = '';
@@ -2431,14 +2599,15 @@
       var basis = cameraBasis(cam.rotation);
       var p = cam.position || {};
       var zoomBase = Math.max(1, Math.abs(finite(p.z) || 0));
-      /* 与自由观察滚轮一致：每格约 10% 的前后移动，方向相反即为拉远。 */
-      var dolly = (e.deltaY > 0 ? -1 : 1) * zoomBase * 0.1;
+      /* R55：每格前后移动约 15%（原 10% 偏钝），方向相反即为拉远。 */
+      var dolly = (e.deltaY > 0 ? -1 : 1) * zoomBase * 0.15 * cameraSensitivity;
       cam.position = {
         x: (finite(p.x) || 0) + basis.forward.x * dolly,
         y: (finite(p.y) || 0) + basis.forward.y * dolly,
         z: (finite(p.z) == null ? -1200 : finite(p.z)) + basis.forward.z * dolly
       };
-      writeCameraData(cam);
+      writeCameraDataLive(cam);
+      scheduleCameraGestureCommit(170);
       return;
     }
     orbit.distance *= e.deltaY > 0 ? 1.1 : 0.9;
@@ -2482,6 +2651,126 @@
     renderFrame: renderFrame,
     renderFrameToCanvas: renderFrameToCanvas,
     applyTheme: applyTheme,
+    setHDPreview: function (on) {
+      hdPreview = !!on;
+      applyRenderQuality(true);
+      return hdPreview;
+    },
+    getHDPreview: function () { return hdPreview; },
+    /* R57：视角准心开关。只控制编辑器预览层，不进工程数据 / 导出。 */
+    setCameraReticle: function (on) {
+      cameraReticleOn = !!on;
+      drawReticle();
+      return cameraReticleOn;
+    },
+    getCameraReticle: function () { return cameraReticleOn; },
+    /* R60 回归用：返回指定火柴人 3D 贴图的红/绿发光像素计数与尺寸。 */
+    debugFigureTexture: function (id) {
+      var mesh = findFigureMesh(id);
+      var e = mesh && mesh.material && mesh.material.map
+        ? { canvas: mesh.material.map.image, key: '' }
+        : textureCache.get(textureCacheId({ id: id, type: 'figure' }));
+      if (!e || !e.canvas || !e.canvas.getContext) return null;
+      var cv = e.canvas;
+      var px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      var red = 0, green = 0;
+      for (var i = 0; i < px.length; i += 4) {
+        if (px[i] > 120 && px[i + 1] < 90 && px[i + 3] > 20) red++;
+        if (px[i + 1] > 120 && px[i] < 90 && px[i + 3] > 20) green++;
+      }
+      /* R61：本体（深色高不透明像素）归一化重心 + mesh 几何尺寸 + 贴图边界，
+         用于验证拖动发光期间火柴人相对位置不漂移（不依赖截图）。 */
+      var cxSum = 0, cySum = 0, inkN = 0;
+      for (var yy = 0; yy < cv.height; yy++) {
+        for (var xx = 0; xx < cv.width; xx++) {
+          var pi = (yy * cv.width + xx) * 4;
+          if (px[pi + 3] > 200 && px[pi] < 90 && px[pi + 1] < 90 && px[pi + 2] < 90) {
+            cxSum += xx; cySum += yy; inkN++;
+          }
+        }
+      }
+      var geom = mesh && mesh.geometry && mesh.geometry.parameters
+        ? { w: mesh.geometry.parameters.width, h: mesh.geometry.parameters.height }
+        : null;
+      var m = mesh && mesh.material;
+      var matInfo = m ? {
+        transparent: !!m.transparent,
+        alphaTest: Number(m.alphaTest) || 0,
+        depthWrite: !!m.depthWrite,
+        depthTest: !!m.depthTest
+      } : null;
+      var cached = textureCache.get(textureCacheId({ id: id, type: 'figure' }));
+      return {
+        red: red, green: green, w: cv.width, h: cv.height,
+        inkCx: inkN ? cxSum / inkN / cv.width : null,
+        inkCy: inkN ? cySum / inkN / cv.height : null,
+        inkN: inkN,
+        geom: geom,
+        mat: matInfo,
+        hasDepthProxy: !!(mesh && mesh.children && mesh.children.some(function (c) {
+          return c && c.userData && c.userData.skfeDepthProxy;
+        })),
+        bounds: cached && cached.bounds ? cached.bounds : null,
+        baseBounds: cached && cached.baseBounds ? cached.baseBounds : null,
+        glowDrag: glowDragActive
+      };
+    },
+    /* R58：摄像机视角灵敏度倍率（旋转 / 平移 / 缩放），不改工程数据。 */
+    setCameraSensitivity: function (v) {
+      var n = Number(v);
+      cameraSensitivity = Number.isFinite(n) ? Math.min(3, Math.max(0.2, n)) : 1;
+      return cameraSensitivity;
+    },
+    getCameraSensitivity: function () { return cameraSensitivity; },
+    /* R59：发光滑条拖动期间降档（跳过 blur/spread），松手后补画完整发光。 */
+    setGlowDragActive: function (on) {
+      var next = !!on;
+      if (next === glowDragActive) return glowDragActive;
+      glowDragActive = next;
+      /* 松手后强制场景重建一次，走完整发光贴图。 */
+      if (!next) lastSignature = '';
+      if (enabled) renderFrame();
+      return glowDragActive;
+    },
+    getRenderQuality: function () {
+      return {
+        hd: hdPreview,
+        textureScale: textureScale,
+        maxTexture: maxTexture,
+        pixelRatio: renderer ? renderer.getPixelRatio() : null
+      };
+    },
+    setGroundColor: function (custom, color) {
+      groundColorCustom = !!custom;
+      groundColorValue = /^#[0-9a-f]{6}$/i.test(String(color || '')) ? String(color) : null;
+      if (enabled) {
+        rebuildGrid();
+        renderFrame();
+      }
+      return { custom: groundColorCustom, color: groundColorValue };
+    },
+    /* R52：工程恢复 / 导入后必须重算地面，否则沿用旧工程的地面高度。 */
+    invalidateGround: function () { groundInitialized = false; },
+    getGroundY: function () { return groundY; },
+    /* R52：把新元件吸附到当前地面。火柴人用脚底，其他元件用最低边。 */
+    snapObjectToGround: function (o) {
+      if (!o || !enabled) return false;
+      var gy = finite(groundY);
+      if (gy == null) return false;
+      var y = null;
+      if (isFigureLike(o) && deps && deps.getFigureFootY) {
+        try { y = finite(deps.getFigureFootY(o)); } catch (_) {}
+      }
+      if (y == null) {
+        var b = safeBounds(o);
+        y = finite(b.bottom);
+      }
+      if (y == null) return false;
+      var delta = gy - y;
+      if (!Number.isFinite(delta) || Math.abs(delta) < 1e-6) return false;
+      o.y = (finite(o.y) || 0) + delta;
+      return true;
+    },
     getProjectState: getProjectState,
     applyProjectState: applyProjectState,
     getExportCamera: getExportCamera,
@@ -2491,6 +2780,8 @@
     setCameraMode: setCameraMode,
     alignViewToExportCamera: alignViewToExportCamera,
     applyExportCameraLive: applyExportCameraLive,
+    writeCameraDataLive: writeCameraDataLive,
+    commitCameraGesture: commitCameraGesture,
     isCameraView: isCameraView,
     resetView: resetView,
     resize: resize,

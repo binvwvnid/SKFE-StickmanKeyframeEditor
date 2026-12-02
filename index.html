@@ -36,21 +36,6 @@
   <span class="mh-label" data-i18n="headMove.label">移动头部</span> <!-- 手柄文字标签 -->
 </div> <!-- 头部手柄结束 -->
 
-<div id="colorPickHint"> <!-- 屏幕吸色模式下的提示条 -->
-  <span id="colorPickHintText" data-i18n="colorPick.hint">点击画布任意位置取色</span> <!-- 提示文字 -->
-  <button id="btnCancelPick" data-i18n="common.cancel">取消</button> <!-- 取消吸色按钮 -->
-</div> <!-- 吸色提示结束 -->
-
-<div id="swatchPopover"> <!-- 预设颜色色板弹窗 -->
-  <div class="sp-head"> <!-- 弹窗头部 -->
-    <span class="sp-title" data-i18n="swatch.title">预设颜色</span> <!-- 弹窗标题 -->
-    <button class="sp-close" id="btnCloseSwatches">×</button> <!-- 关闭按钮 -->
-  </div> <!-- 弹窗头部结束 -->
-  <div class="sp-grid" id="swatchGrid"></div> <!-- 色块网格容器，JS动态生成色块 -->
-  <button class="sp-add" id="btnSaveSwatch"><i data-icon="add-one"></i><span data-i18n="swatch.save">保存当前颜色</span></button> <!-- 保存当前取色按钮 -->
-  <div class="sp-hint" data-i18n="swatch.hint">点击色块应用，点右上角 × 删除</div> <!-- 色板操作提示 -->
-</div> <!-- 色板弹窗结束 -->
-
 <div id="playBadge"><i data-icon="play"></i><span data-i18n="playBadge">播放中…</span></div> <!-- 播放动画时右上角闪烁的徽章 -->
 
 <div id="historyControls"> <!-- 右上角的历史记录（撤销/重做）控制区 -->
@@ -590,7 +575,7 @@
       <div class="section-title" data-i18n="jointGrad.title">手部渐变</div> <!-- 手部渐变标题 -->
       <div class="row"> <!-- 渐变颜色行 -->
         <button id="btnJoint" data-i18n="joint.on">开启渐变</button> <!-- 开关按钮 -->
-        <div class="swatch-row"><label><span data-i18n="common.gradientColor">渐变色</span> <input type="color" id="jointColor" value="#ff0000"></label></div> <!-- 渐变色选择器 -->
+        <div class="swatch-row"><label><span data-i18n="common.gradientColor">渐变色</span> <input type="color" id="jointColor" value="#000000"></label></div> <!-- 渐变色选择器 -->
       </div> <!-- 行结束 -->
       <div class="row slider"><label data-i18n="jointGrad.start">起始位置</label><input type="range" id="jointLen" min="0" max="1" step="0.01" value="0.5"><span class="val" id="jointLenVal">0.50</span></div> <!-- 渐变起始点 -->
 
@@ -1039,6 +1024,13 @@
       <input type="range" min="-180" max="180" step="1" value="0" data-s3-cam="rotation.z">
       <input type="number" class="s3-num" data-s3-cam-num="rotation.z" step="1">
     </div>
+    <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+      <span class="field-label">变换手柄</span>
+      <span style="display:flex; gap:6px;">
+        <button id="s3CamGizmoMove" class="btn-soft btn-sm on" type="button" title="切换摄像机移动手柄；再次点击关闭">移动</button>
+        <button id="s3CamGizmoRotate" class="btn-soft btn-sm" type="button" title="切换摄像机旋转手柄；再次点击关闭">旋转</button>
+      </span>
+    </div>
 
     <div class="row">
       <label class="field-label">跟随目标</label>
@@ -1196,7 +1188,10 @@
     <input type="checkbox" id="frameThumbMode" checked style="display:none"> <!-- 缩略图显示状态 -->
     <input type="checkbox" id="kfCurveCheck" style="display:none"> <!-- 段曲线显示状态（v7.9.0：默认关闭） -->
     <input type="checkbox" id="gifTransparent" checked style="display:none"> <!-- GIF 透明底状态 -->
-    <input type="checkbox" id="s3ExportGrid" style="display:none"> <!-- 阶段4：3D 导出是否包含地面网格，默认关闭 -->
+    <input type="checkbox" id="s3ExportGrid" style="display:none"> <!-- 3D 导出是否包含地面网格，默认关闭 -->
+    <input type="checkbox" id="groundColorCustom" style="display:none"> <!-- 地面网格是否使用自定义颜色，默认关闭 -->
+    <input type="checkbox" id="s3HDPreview" style="display:none"> <!-- 3D 高清预览开关，默认关闭 -->
+    <input type="checkbox" id="s3CameraReticle" style="display:none"> <!-- 视角准心开关，默认关闭 -->
     <input type="checkbox" id="gifHD3x" checked style="display:none"> <!-- GIF 高清状态 -->
     <input type="checkbox" id="hd1080p" style="display:none"> <!-- 1080p 高清状态 -->
     <input type="checkbox" id="cameraPreviewCheck" style="display:none"> <!-- 摄像机预览状态 -->
@@ -1224,7 +1219,12 @@
       <button class="adv-toggle" data-toggle="objStripFloatCheck" data-i18n-title="adv.stripFloatTitle" title="把属性与 3D 面板的元件条移到可拖动浮窗"><i data-icon="layers"></i><span data-i18n="adv.stripFloat">元件浮条</span></button> <!-- 元件浮条独立窗口开关 -->
       <button class="adv-toggle" data-toggle="customStripCheck" data-i18n-title="adv.customStripTitle" title="显示可自定义按钮的快捷浮条"><i data-icon="hamburger-button"></i><span data-i18n="adv.customStrip">自定义按键浮条</span></button> <!-- 自定义按键浮条开关 -->
       <button class="adv-toggle" data-toggle="gifTransparent" data-i18n="adv.transparent">透明底</button> <!-- 导出透明背景开关 -->
-      <button class="adv-toggle" data-toggle="s3ExportGrid" id="btnS3ExportGrid" title="3D 导出时包含地面网格" style="display:none;">地面网格</button> <!-- 阶段4：仅 3D 模式显示的导出网格开关 -->
+      <button class="adv-toggle" data-toggle="s3ExportGrid" id="btnS3ExportGrid" title="3D 导出时包含地面网格" style="display:none;">地面网格</button>
+      <button class="adv-toggle" data-toggle="groundColorCustom" id="btnGroundColorCustom" title="用自定义颜色绘制地面网格" style="display:none;">地面颜色</button>
+      <label class="adv-color-label" id="groundColorWrap" style="display:none;"><span>颜色</span> <input type="color" id="groundColor" value="#ed9e94" title="地面填充颜色"></label>
+      <button class="adv-toggle" data-toggle="s3HDPreview" id="btnS3HDPreview" title="提高 3D 预览清晰度" style="display:none;">高清预览</button>
+      <button class="adv-toggle" data-toggle="s3CameraReticle" id="btnS3CameraReticle" title="显示画面绕哪里旋转的视角准心" style="display:none;">视角准心</button>
+      <span class="adv-fps-group" id="camSensWrap" style="display:none;"><span>视角灵敏度</span> <input type="range" id="camSensSlider" min="0.2" max="3" step="0.1" value="1"><span id="camSensVal">1.0×</span></span>
       <button class="adv-toggle" data-toggle="gifHD3x" data-i18n="adv.hd3x">3x高清</button> <!-- 导出 3x 高清开关 -->
       <button class="adv-toggle" data-toggle="hd1080p">1080p</button> <!-- 导出 1080p 开关 -->
       <button class="adv-toggle" data-toggle="autoCollapseTimeline" title="开启后，点击控制面板时会自动收起动画面板" data-i18n="adv.autoCollapse" data-i18n-title="adv.autoCollapseTitle">自动收起</button> <!-- 自动收起时间轴开关 -->
