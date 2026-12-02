@@ -55,6 +55,8 @@
   var reticleCtx = null;
   var cameraReticleOn = false;
   var cameraSensitivity = 1;
+  /* 发光滑条拖动期间的轻量刷新标记；缺失会让调试接口与 setGlowDragActive 抛错。 */
+  var glowDragActive = false;
   /* 阶段 5：火柴人关节手柄覆盖层与拖拽状态。只显示当前选中火柴人，摄像机视角让位给相机手势。 */
   var jointOverlay = null;
   var jointCtx = null;
@@ -380,6 +382,8 @@
     if (v == null) return;
     groundY = v;
     if (grid) grid.position.y = -v;
+    /* 填色平面必须跟网格线一起吸附到当前脚底高度。 */
+    if (groundFill) groundFill.position.y = -v - 0.02;
   }
 
   function ensureGridExtent(list) {
@@ -786,6 +790,12 @@
       if (grid.geometry) grid.geometry.dispose();
       if (grid.material) grid.material.dispose();
     }
+    if (groundFill) {
+      scene.remove(groundFill);
+      if (groundFill.geometry) groundFill.geometry.dispose();
+      if (groundFill.material) groundFill.material.dispose();
+      groundFill = null;
+    }
     var primary = theme.primary || '#ed9e94';
     var secondary = theme.textSub || theme.borderColor || '#b92d5d';
     /* 网格单元固定 100 世界单位，尺寸按元件范围自动扩张，避免走远后网格断掉。 */
@@ -797,6 +807,26 @@
     grid.material.depthWrite = false;
     grid.renderOrder = -1000;
     scene.add(grid);
+
+    /* 自定义地面颜色：整片不透明填色平面，略低于网格线。
+       写深度，低于地面的部分才会被真正遮住；网格线仍画在其上方。 */
+    if (groundColorCustom && groundColorValue) {
+      groundFill = new THREE_LIB.Mesh(
+        new THREE_LIB.PlaneGeometry(gridSize, gridSize),
+        new THREE_LIB.MeshBasicMaterial({
+          color: new THREE_LIB.Color(groundColorValue),
+          transparent: false,
+          opacity: 1,
+          depthTest: true,
+          depthWrite: true,
+          side: THREE_LIB.DoubleSide
+        })
+      );
+      groundFill.rotation.x = -Math.PI / 2;
+      groundFill.position.y = -groundY - 0.02;
+      groundFill.renderOrder = -1;
+      scene.add(groundFill);
+    }
   }
 
   /* 3D 空间里的摄像机标记：机身 + 镜头 + 视锥 + 文字标签。
@@ -1130,6 +1160,9 @@
     var minY = b.top - pad;
     var maxX = b.right + pad;
     var maxY = b.bottom + pad;
+    /* 贴图实际绘制范围是 b ± pad；UV 与关节点投影必须共用这套真实边界，
+       否则调节头/肢体比例改变 b 时，关节点会相对画面里的火柴人位移。 */
+    var texBounds = { left: minX, top: minY, right: maxX, bottom: maxY };
     var wWorld = Math.max(1, maxX - minX);
     var hWorld = Math.max(1, maxY - minY);
 
@@ -1166,7 +1199,7 @@
       });
       mat.userData = mat.userData || {};
       mat.userData.skfeCached = true;
-      entry = { canvas: cv, texture: tex, material: mat, key: '', w: wWorld, h: hWorld, bounds: b };
+      entry = { canvas: cv, texture: tex, material: mat, key: '', w: wWorld, h: hWorld, bounds: texBounds, rawBounds: b };
       textureCache.set(cacheId, entry);
     } else {
       if (entry.canvas.width !== cw || entry.canvas.height !== ch) {
@@ -1199,7 +1232,8 @@
     entry.key = drawKey;
     entry.w = wWorld;
     entry.h = hWorld;
-    entry.bounds = b;
+    entry.bounds = texBounds;
+    entry.rawBounds = b;
     entry.texture.needsUpdate = true;
     return entry;
   }
@@ -2712,6 +2746,7 @@
           return c && c.userData && c.userData.skfeDepthProxy;
         })),
         bounds: cached && cached.bounds ? cached.bounds : null,
+        rawBounds: cached && cached.rawBounds ? cached.rawBounds : null,
         baseBounds: cached && cached.baseBounds ? cached.baseBounds : null,
         glowDrag: glowDragActive
       };
@@ -2749,6 +2784,18 @@
         renderFrame();
       }
       return { custom: groundColorCustom, color: groundColorValue };
+    },
+    /* 地面颜色回归用：读回填色平面的真实材质状态，避免只看到开关变了却没画出来。 */
+    getGroundInfo: function () {
+      return {
+        customColor: groundColorCustom,
+        color: groundColorValue,
+        fillVisible: !!(groundFill && groundFill.visible),
+        fillColor: groundFill ? String(groundFill.material.color.getHexString()) : null,
+        fillDepthWrite: !!(groundFill && groundFill.material && groundFill.material.depthWrite),
+        fillY: groundFill ? groundFill.position.y : null,
+        gridY: grid ? grid.position.y : null
+      };
     },
     /* R52：工程恢复 / 导入后必须重算地面，否则沿用旧工程的地面高度。 */
     invalidateGround: function () { groundInitialized = false; },

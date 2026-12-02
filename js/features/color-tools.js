@@ -456,11 +456,13 @@ SKFE.features.colorTools = (function () {
     const intercept = e => {
       const inp = e.target && e.target.closest ? e.target.closest('input[type="color"]') : null;
       if (!inp || inp.disabled) return;
+      /* 必须先阻止默认行为再判断节流：同一次点击会先触发 pointerdown、再触发 click，
+         若节流命中时直接 return，click 的默认动作仍会弹出系统/浏览器调色盘。 */
+      e.preventDefault();
+      e.stopPropagation();
       const now = Date.now();
       if (now - lastInterceptAt < 120) return;
       lastInterceptAt = now;
-      e.preventDefault();
-      e.stopPropagation();
       openSwatches(inp, inp);
     };
     document.addEventListener('pointerdown', intercept, true);
