@@ -4,8 +4,6 @@
 
 **作者**：binvwvnid　│　**QQ 交流群**：1121039855　│　**版本**：v8.0.2
 
-- 网页版：https://binvwvnid.github.io/SKFE-StickmanKeyframeEditor/
-- 安装包（Windows / 安卓）：https://github.com/binvwvnid/SKFE-StickmanKeyframeEditor/releases
 - 项目分享：https://pan.baidu.com/s/1ZvGXP3Vy35UuSx63sPvYTw?pwd=176y
 
 > **版权与授权声明**：SKFE 是作者 **binvwvnid** 的**非开源**作品。未经作者明确书面授权，

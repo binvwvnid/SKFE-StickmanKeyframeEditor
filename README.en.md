@@ -4,8 +4,6 @@ Stickman keyframe animation editor — For the Alan Becker stick figure fandom.
 
 **Author**: binvwvnid　│　**QQ group**: 1121039855　│　**Version**: v8.0.2
 
-- Web app: https://binvwvnid.github.io/SKFE-StickmanKeyframeEditor/
-- Installers (Windows / Android): https://github.com/binvwvnid/SKFE-StickmanKeyframeEditor/releases
 - Shared project: https://pan.baidu.com/s/1ZvGXP3Vy35UuSx63sPvYTw?pwd=176y
 
 > **Copyright and License Notice**: SKFE is a **non-open-source** work by author **binvwvnid**. Without the author's explicit written authorization, **packaging it for sale or offering it as a standalone service is prohibited**; **deleting, hiding or removing the author's credit, QQ group or version watermark is prohibited**. This project permits only two cases: (1) custom modifications authorized by the author; (2) integrating / developing plugins through the official plugin interface.
